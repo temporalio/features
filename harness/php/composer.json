@@ -9,7 +9,7 @@
         "buggregator/trap": "^1.9",
         "spiral/core": "^3.13",
         "symfony/process": ">=6.4",
-        "temporal/sdk": "dev-nexus-new#fd037a33b6ae8934924787f029a0c14b1e47ead6 as 2.18.0",
+        "temporal/sdk": "dev-nexus-new#96002368f20cb90b1926ee96df59a2c2c33e7f5f as 2.20.0",
         "webmozart/assert": "^1.11"
     },
     "autoload": {

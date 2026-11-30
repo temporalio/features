@@ -16,7 +16,7 @@ func (p *Preparer) BuildDotNetProgram(ctx context.Context) (sdkbuild.Program, er
 		BaseDir:         p.rootDir,
 		DirName:         p.config.DirName,
 		Version:         p.config.Version,
-		ProgramContents: `await Temporalio.Features.Harness.App.RunAsync(args);`,
+		ProgramContents: `return await Temporalio.Features.Harness.App.RunAsync(args);`,
 		CsprojContents: `<Project Sdk="Microsoft.NET.Sdk">
 			<PropertyGroup>
 				<OutputType>Exe</OutputType>

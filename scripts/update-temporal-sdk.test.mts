@@ -59,8 +59,12 @@ await test('selects within the current major and resolves before exact pinning',
     const staged = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')) as Manifest;
     assert.equal(staged.dependencies['@temporalio/common'], '^1.26.0');
     assert.equal(staged.dependencies['@temporalio/interceptors-opentelemetry'], '^1.26.0');
+    if (args[0] === 'update') {
+      assert.ok(args.includes('nexus-rpc'));
+    }
     if (args[0] === 'install') {
       assert.equal(calls.at(-2)?.[0], 'update');
+      assert.ok(!args.some((arg) => arg.startsWith('nexus-rpc')));
       for (const name of sdkPackages(staged)) {
         assert.ok(args.includes(`${name}@1.27.0`));
         staged.dependencies[name] = '1.27.0';

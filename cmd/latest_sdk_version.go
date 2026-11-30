@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/urfave/cli/v2"
 )
@@ -186,7 +187,8 @@ func fetchLatestSdkVersion(language string) (string, error) {
 	}
 	// crates.io's API policy requires an identifying User-Agent for automated clients.
 	req.Header.Set("User-Agent", "temporal-sdk-features (https://github.com/temporalio/features)")
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("failed to query package registry: %w", err)
 	}

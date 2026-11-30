@@ -76,7 +76,7 @@ export function updateSdk({ directory, version, runNpm = npm }: UpdateOptions): 
     for (const name of packages) manifest.dependencies[name] = `^${manifest.dependencies[name]}`;
     writeFileSync(join(staging, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
     writeFileSync(join(staging, 'package-lock.json'), readFileSync(join(directory, 'package-lock.json')));
-    runNpm(['update', '--package-lock-only', '--ignore-scripts', ...packages], staging);
+    runNpm(['update', '--package-lock-only', '--ignore-scripts', ...packages, 'nexus-rpc'], staging);
     runNpm(
       [
         'install',

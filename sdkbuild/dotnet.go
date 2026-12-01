@@ -110,11 +110,16 @@ func BuildDotNetProgram(ctx context.Context, options BuildDotNetProgramOptions) 
 		return nil, fmt.Errorf("failed writing Program.cs: %w", err)
 	}
 
-	// Build it into build folder
-	cmdArgs := []string{"build", "--output", "build"}
-	if options.Configuration != "" {
-		cmdArgs = append(cmdArgs, "--configuration", options.Configuration)
+	// Publish (not "build --output") into the build folder. Build's --output
+	// applies to referenced projects too, so they overwrite each other's
+	// outputs (e.g. Temporalio.dll for different target frameworks). Publish
+	// only copies this program's resolved dependencies. Publish defaults to
+	// Release, so default to Debug like build.
+	configuration := options.Configuration
+	if configuration == "" {
+		configuration = "Debug"
 	}
+	cmdArgs := []string{"publish", "--output", "build", "--configuration", configuration}
 	if versionArg != "" {
 		cmdArgs = append(cmdArgs, versionArg)
 	}

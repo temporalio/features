@@ -152,16 +152,13 @@ jobs:
         run: 'echo head_ref: "$GITHUB_HEAD_REF", ref: "$GITHUB_REF", os: ${{ matrix.os }}'
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6
+        with:
+          node-version: '24'
 
-      - run: npm ci
+      - run: npm run test:sdk-updater
       - name: Update Temporal SDK to latest
-        run: >
-          npm update
-          @temporalio/activity @temporalio/client @temporalio/common
-          @temporalio/external-storage-gcs @temporalio/external-storage-gcs-google-sdk
-          @temporalio/external-storage-s3 @temporalio/external-storage-s3-aws-sdk
-          @temporalio/plugin @temporalio/proto @temporalio/worker @temporalio/workflow
-          nexus-rpc
+        run: npm run update:temporal-sdk
+      - run: npm ci
       - run: npm run build
       - run: npm run lint
 

@@ -23,4 +23,4 @@ The feature is skipped if `TEMPORAL_FEATURES_S3_BUCKET` is not set. It uses thes
 * `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` - the credentials and the region.
 
 The PHP worker runs in RoadRunner. The PHP harness passes the bucket and the endpoint to the
-`temporal.external_storage` section of RoadRunner, so the RoadRunner binary must support this section.
+`temporal.external_storage` section of RoadRunner. This section is available in RoadRunner 3.3.0 and later.

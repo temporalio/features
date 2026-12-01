@@ -2,10 +2,9 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/temporalio/features/harness/go/cmd"
 	"github.com/temporalio/features/sdkbuild"
@@ -17,25 +16,49 @@ import (
 func (p *Preparer) BuildTypeScriptProgram(ctx context.Context) (sdkbuild.Program, error) {
 	p.log.Info("Building TypeScript project", "DirName", p.config.DirName)
 
-	// Get version from package.json if not present
-	version := p.config.Version
-	if version == "" {
-		verStruct := struct {
-			Dependencies map[string]string `json:"dependencies"`
-		}{}
-		if b, err := os.ReadFile(filepath.Join(p.rootDir, "package.json")); err != nil {
-			return nil, fmt.Errorf("failed reading package.json: %w", err)
-		} else if err := json.Unmarshal(b, &verStruct); err != nil {
-			return nil, fmt.Errorf("failed read top level package.json: %w", err)
-		} else if version = verStruct.Dependencies["@temporalio/client"]; version == "" {
-			return nil, fmt.Errorf("version not found in package.json")
+	version, err := p.typeScriptVersion()
+	if err != nil {
+		return nil, fmt.Errorf("failed selecting TypeScript SDK version: %w", err)
+	}
+	p.log.Info("Selected TypeScript SDK", "Version", version)
+
+	var dependencies map[string]string
+	var excludes []string
+	if p.config.crossLanguage {
+		tracingVersion := strings.TrimPrefix(version, "v")
+		if strings.ContainsAny(version, `/\`) {
+			path, err := filepath.Abs(filepath.Join(version, "contrib", "interceptors-opentelemetry"))
+			if err != nil {
+				return nil, err
+			}
+			tracingVersion = "link:" + path
+		}
+		dependencies = map[string]string{
+			"@temporalio/interceptors-opentelemetry": tracingVersion,
+			"@opentelemetry/api":                     "1.9.0",
+			"@opentelemetry/resources":               "^1.30.1",
+			"@opentelemetry/sdk-trace-base":          "^1.30.1",
+			"@opentelemetry/sdk-trace-node":          "^1.30.1",
+		}
+	} else {
+		// Cross-language participants may depend on newer SDK APIs than the ordinary
+		// features selected for a historical single-language run.
+		runner := NewRunner(RunConfig{})
+		runner.rootDir = p.rootDir
+		features, err := runner.GlobCrossLanguageFeatures(nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, feature := range features {
+			excludes = append(excludes, "features/"+feature.Dir)
 		}
 	}
-
 	prog, err := sdkbuild.BuildTypeScriptProgram(ctx, sdkbuild.BuildTypeScriptProgramOptions{
-		BaseDir: p.rootDir,
-		DirName: p.config.DirName,
-		Version: version,
+		BaseDir:            p.rootDir,
+		DirName:            p.config.DirName,
+		Version:            version,
+		MoreDependencies:   dependencies,
+		AdditionalExcludes: excludes,
 		TSConfigPaths: map[string][]string{
 			"@temporalio/harness": {"./tslib/harness/ts/harness.js", "./harness/ts/harness.ts"},
 		},
@@ -44,6 +67,15 @@ func (p *Preparer) BuildTypeScriptProgram(ctx context.Context) (sdkbuild.Program
 		return nil, fmt.Errorf("failed preparing: %w", err)
 	}
 	return prog, nil
+}
+
+func (p *Preparer) typeScriptVersion() (string, error) {
+	if p.config.Version != "" {
+		return p.config.Version, nil
+	}
+	// Resolve once so every SDK package uses the same exact release, independent
+	// of the reproducible repository build's package.json pins.
+	return fetchLatestSdkVersion("typescript")
 }
 
 // RunTypeScriptExternal runs the TS harness in an external process. This expects the

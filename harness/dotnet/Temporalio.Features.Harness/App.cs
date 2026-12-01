@@ -39,6 +39,11 @@ public static class App
         name: "--tls-server-name",
         description: "TLS server name to use for verification");
 
+    private static readonly Option<string> roleOption = new(
+        name: "--role",
+        getDefaultValue: () => "all",
+        description: "Run all, client, or worker portions of a feature");
+
     private static readonly Argument<
         List<(string Dir, string TaskQueue, string? NexusEndpoint)>> featuresArgument = new(
         name: "features",
@@ -59,8 +64,10 @@ public static class App
     /// Run this harness with the given args.
     /// </summary>
     /// <param name="args">CLI args.</param>
-    /// <returns>Task for completion.</returns>
-    public static Task RunAsync(string[] args) => CreateCommand().InvokeAsync(args);
+    /// <returns>Task with the process exit code. This is non-zero if the command
+    /// handler throws (e.g. the SDK fails to load), so callers should return it
+    /// as the process exit code.</returns>
+    public static Task<int> RunAsync(string[] args) => CreateCommand().InvokeAsync(args);
 
     private static Command CreateCommand()
     {
@@ -72,6 +79,7 @@ public static class App
         cmd.AddOption(caCertPathOption);
         cmd.AddOption(httpProxyUrlOption);
         cmd.AddOption(tlsServerNameOption);
+        cmd.AddOption(roleOption);
         cmd.AddArgument(featuresArgument);
         cmd.SetHandler(RunCommandAsync);
         return cmd;
@@ -79,6 +87,11 @@ public static class App
 
     private static async Task RunCommandAsync(InvocationContext ctx)
     {
+        var role = ctx.ParseResult.GetValueForOption(roleOption)!;
+        if (role is not ("all" or "client" or "worker"))
+        {
+            throw new ArgumentException("--role must be all, client, or worker");
+        }
         // Create logger factory
         using var loggerFactory = LoggerFactory.Create(builder => builder.AddSimpleConsole(
             options =>
@@ -135,7 +148,7 @@ public static class App
                     feature,
                     loggerFactory,
                     ctx.ParseResult.GetValueForOption(httpProxyUrlOption)
-                ).RunAsync(ctx.GetCancellationToken());
+                ).RunAsync(ctx.GetCancellationToken(), role);
             }
             catch (TestSkippedException e)
             {
@@ -151,7 +164,7 @@ public static class App
 
         if (failures.Count > 0)
         {
-            Environment.ExitCode = 1;
+            ctx.ExitCode = 1;
             logger.LogError(
                 "{FailureCount} feature(s) failed: {Features}",
                 failures.Count,

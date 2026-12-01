@@ -2,10 +2,12 @@ package cmd
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/urfave/cli/v2"
 )
@@ -17,7 +19,12 @@ func latestSdkVersionCmd() *cli.Command {
 		Usage: "get the latest SDK version from the package registry",
 		Flags: config.flags(),
 		Action: func(ctx *cli.Context) error {
-			return getLatestSdkVersion(config)
+			version, err := fetchLatestSdkVersion(config.Lang)
+			if err != nil {
+				return err
+			}
+			fmt.Println(version)
+			return nil
 		},
 	}
 }
@@ -67,22 +74,18 @@ var registryQueries = map[string]registryQuery{
 		},
 	},
 	"java": {
-		url: "https://search.maven.org/solrsearch/select?q=g:io.temporal+AND+a:temporal-sdk&rows=1&wt=json",
+		url: "https://repo.maven.apache.org/maven2/io/temporal/temporal-sdk/maven-metadata.xml",
 		extract: func(body []byte) (string, error) {
 			var resp struct {
-				Response struct {
-					Docs []struct {
-						LatestVersion string `json:"latestVersion"`
-					} `json:"docs"`
-				} `json:"response"`
+				Release string `xml:"versioning>release"`
 			}
-			if err := json.Unmarshal(body, &resp); err != nil {
+			if err := xml.Unmarshal(body, &resp); err != nil {
 				return "", err
 			}
-			if len(resp.Response.Docs) == 0 {
-				return "", fmt.Errorf("no results found on Maven Central")
+			if resp.Release == "" {
+				return "", fmt.Errorf("no release found in Maven Central metadata")
 			}
-			return resp.Response.Docs[0].LatestVersion, nil
+			return resp.Release, nil
 		},
 	},
 	"php": {
@@ -167,44 +170,43 @@ var registryQueries = map[string]registryQuery{
 	},
 }
 
-func getLatestSdkVersion(config LatestSdkVersionConfig) error {
-	lang, err := expandLangName(config.Lang)
+func fetchLatestSdkVersion(language string) (string, error) {
+	lang, err := expandLangName(language)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	query, ok := registryQueries[lang]
 	if !ok {
-		return fmt.Errorf("no package registry configured for language %q", lang)
+		return "", fmt.Errorf("no package registry configured for language %q", lang)
 	}
 
 	req, err := http.NewRequest(http.MethodGet, query.url, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// crates.io's API policy requires an identifying User-Agent for automated clients.
 	req.Header.Set("User-Agent", "temporal-sdk-features (https://github.com/temporalio/features)")
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("failed to query package registry: %w", err)
+		return "", fmt.Errorf("failed to query package registry: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("package registry returned status %d for %s", resp.StatusCode, query.url)
+		return "", fmt.Errorf("package registry returned status %d for %s", resp.StatusCode, query.url)
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return fmt.Errorf("failed to read response body: %w", err)
+		return "", fmt.Errorf("failed to read response body: %w", err)
 	}
 
 	version, err := query.extract(body)
 	if err != nil {
-		return fmt.Errorf("failed to extract version from response: %w", err)
+		return "", fmt.Errorf("failed to extract version from response: %w", err)
 	}
 
-	fmt.Println(strings.TrimPrefix(version, "v"))
-
-	return nil
+	return strings.TrimPrefix(version, "v"), nil
 }

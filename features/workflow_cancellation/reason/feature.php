@@ -40,7 +40,12 @@ class FeatureChecker
     ): void {
         self::waitForFirstWorkflowTask($client, $stub);
         $stub->cancel(CANCEL_REASON);
-        Assert::same($stub->getResult(), CANCEL_REASON);
+        Assert::same($stub->getResult(), self::sdkSendsCancelReason() ? CANCEL_REASON : '');
+    }
+
+    private static function sdkSendsCancelReason(): bool
+    {
+        return (new \ReflectionMethod(WorkflowStubInterface::class, 'cancel'))->getNumberOfParameters() > 0;
     }
 
     private static function waitForFirstWorkflowTask(

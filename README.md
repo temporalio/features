@@ -43,9 +43,10 @@ Command:
 Note, `go run .` can be used in place of `go build` + `temporal-features` to save on the build step.
 
 `LANG` can be `go`, `java`, `ts`, `php`, `py`, `cs`, `rb`, or `rs` (`rust` is an alias).
-`VERSION` is per SDK. If omitted, dependency selection follows that language's repository
-configuration and package manager: Rust uses its checked-in default Cargo package and lockfile,
-while unconstrained Ruby/Python SDK dependencies resolve to the latest available release.
+`VERSION` is per SDK. If omitted, TypeScript/Ruby/Python SDK
+dependencies resolve to the latest available release. Other languages follow their
+repository configuration and package manager; Rust uses its checked-in default
+Cargo package and lockfile.
 
 `VERSION` may also be a path to a local checkout of the matching SDK repository. This is useful for sanity checking a
 feature against unreleased SDK changes before cutting a release:
@@ -150,6 +151,46 @@ history checks are performed:
 
 Currently there are not ways for features to opt out of specific history checks. To opt out of all history checking for
 a specific run, use `--no-history-check`.
+
+## Cross-language features
+
+A feature with `"crossLanguage": true` in its `config.json` has a conventional
+`driver/` Go program and ordinary `feature.<language>` participants. Run these
+features with their own subcommand:
+
+```sh
+go run . run-cross-language tracing/encoded_headers
+```
+
+The runner discovers participants from the files, prepares each participating SDK
+once, and supplies the driver with prepared harness commands, a server, namespace,
+and unique task-queue prefix through `FEATURE_CROSS_LANGUAGE`. The
+`harness/go/crosslanguage` package reads this manifest and invokes harnesses in
+`client` or `worker` roles. Workers announce readiness before clients are run.
+The driver chooses scenarios, pairs, and assertions. A nonzero driver exit fails
+the feature in the normal summary.
+
+Use repeated `--sdk-version language=version-or-local-checkout` options to select
+SDKs independently. For example:
+
+```sh
+go run . run-cross-language --sdk-version cs=1.22.0 --sdk-version ts=1.26.0 tracing/encoded_headers
+```
+
+Use repeated `--sdk-language` options to prepare only selected participants, without
+changing the driver's pair selection. For example:
+
+```sh
+ENCODED_HEADERS_PAIRS=cs:ts go run . run-cross-language --sdk-language cs --sdk-language ts --sdk-version cs=1.22.0 --sdk-version ts=1.26.0 tracing/encoded_headers
+```
+
+Go, Java, Python, Ruby, Rust, .NET and TypeScript harnesses expose separate roles.
+See the feature's README for which roles its participants support and its
+feature-specific scenario filters. Cross-language features own their
+history assertions and do not use the single-language history comparison/generation
+mechanism. This subcommand exposes SDK selection, server/namespace/TLS options,
+and temporary-build retention, but not history-generation or prepared-directory flags.
+Use `run` or `prepare` with `--lang` for single-language features.
 
 ## Writing Features
 

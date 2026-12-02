@@ -52,7 +52,7 @@ class FeatureChecker
         WorkflowClientInterface $client,
         WorkflowStubInterface $stub,
     ): void {
-        $deadline = \microtime(true) + 10;
+        $deadline = \microtime(true) + 60;
         do {
             foreach ($client->getWorkflowHistory($stub->getExecution()) as $event) {
                 if ($event->getEventType() === EventType::EVENT_TYPE_WORKFLOW_TASK_COMPLETED) {

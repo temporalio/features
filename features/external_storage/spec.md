@@ -1,6 +1,6 @@
 # External Storage Specification
 
-Last updated: 2026-10-15
+Last updated: 2026-12-04
 
 ## Motivation
 
@@ -375,7 +375,18 @@ call site knows it.
 A Nexus target has no namespace field. A caller starting a Nexus operation does not know
 which namespace will handle it — that is what an endpoint is for — and on the handling side
 the namespace is the handler's own, which the context already carries. The endpoint is what
-identifies a Nexus target.
+identifies a Nexus target. A server before 1.30.0 does not tell the handler which endpoint a
+task was addressed to; the handler still sends a Nexus target, with the endpoint unset.
+
+Both sides of a Nexus operation use the Nexus target: the caller that starts it, whether a
+workflow or a standalone Nexus client, and the handler.
+
+A workflow or standalone activity that a Nexus handler started, and an update that a Nexus
+handler sent, return their result to the Nexus caller. Each carries the operation's
+serialization context, propagated from the handler. Its result and its failure use the Nexus
+target built from that context: endpoint, service, operation. Its other payloads, including a
+standalone activity's heartbeat details, are read by the execution itself and keep its usual
+target, even when they are encoded in the propagated context.
 
 An activity that a workflow started uses the enclosing workflow as its target, not itself.
 Replay does not run a completed activity, but it does run the workflow, so the workflow is the
@@ -412,7 +423,9 @@ call site could have supplied.
 | Workflow task completion | workflow | the current workflow, retargeted for each command below | namespace, workflow id, run id, workflow type |
 | Activity task, scheduled by a workflow | **workflow** | the workflow that scheduled the activity | namespace, workflow id, run id, workflow type |
 | Activity task, standalone | activity | the activity itself | namespace, activity id, run id, activity type |
-| Nexus operation | nexus | the operation being handled | endpoint, service, operation |
+| Complete or fail a standalone activity that a Nexus handler started, from its task or from a client | nexus | the operation that started it, from the propagated serialization context | endpoint, service, operation |
+| Start a Nexus operation from a standalone Nexus client | nexus | the operation being started | endpoint, service, operation |
+| Nexus task | nexus | the operation being handled | endpoint, service, operation |
 
 The two rows in bold are the ones that surprise. An operation about an activity carries a
 **workflow** target whenever a workflow scheduled that activity, because the workflow is what
@@ -427,7 +440,8 @@ purpose. To build the serialization context for an activity result, an SDK asks 
 for the namespace, the workflow id, the workflow type and the activity type. When the caller
 has supplied those, the SDK builds the target from the same values, and the kind follows the
 usual rule: a workflow target when a workflow id is present, an activity target when only an
-activity identity is.
+activity identity is, and a Nexus target for a result or failure when the caller supplied a
+Nexus serialization context.
 
 When the caller has supplied nothing — which is what happens with the convenience form that
 takes only a task token and a result — the SDK sends **no target**. It must not send a target
@@ -447,7 +461,16 @@ change it.
 | Signal an external workflow | the workflow addressed: namespace, workflow id, run id |
 | Continue as new | the same workflow id, and the new workflow type when the command sets one. **No run id**, because the successor run does not have one yet |
 | Complete a workflow that has a parent, and is not a continue as new | the parent: namespace, workflow id, run id |
+| Complete or fail a workflow that a Nexus handler started | the operation, from the propagated serialization context: endpoint, service, operation |
 | Schedule an activity, or a local activity | unchanged: the current workflow |
+| Schedule a Nexus operation | the operation: endpoint, service, operation. The payloads inside a system Nexus envelope follow the rule under System Nexus envelopes below |
+
+A command's target applies to every payload the command carries, including its user metadata.
+The summary on a child workflow start becomes the child's summary, and the summary on a Nexus
+operation describes that operation; neither is read again by the current workflow.
+
+The outcome of an update that a Nexus handler sent travels in a message, not a command, and
+uses the Nexus target from the update's propagated serialization context.
 
 This enumeration must be exhaustive. A command that this specification does not list must
 fail loudly rather than inherit the current workflow, because a command whose target nobody
@@ -712,6 +735,14 @@ A system Nexus envelope is not an ordinary payload. It is recognised by its own 
 external storage must descend into it rather than treat it as one opaque payload: the SDK
 offloads the payloads inside the envelope, using the serialization context the envelope
 declares, and leaves the envelope itself alone. See the system Nexus documentation.
+
+The payloads inside an envelope are inputs to a Temporal primitive that the operation acts
+on, such as the workflow that signal with start starts or signals. They take their storage
+target the same way they take their serialization context: from the operation. When the
+operation declares a storage target, the payloads inside the envelope use it. When it
+declares none, they use the Nexus target of the command that carries the envelope, as the
+payloads of any other Nexus operation do. The envelope itself is never offloaded, so it has
+no target.
 
 ### Remote codec servers
 

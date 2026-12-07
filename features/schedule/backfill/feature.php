@@ -65,7 +65,7 @@ class FeatureChecker
 
         try {
             // Run backfill
-            $now = CarbonImmutable::now()->setSeconds(0);
+            $now = CarbonImmutable::now()->startOfMinute();
             $threeYearsAgo = $now->modify('-3 years');
             $thirtyMinutesAgo = $now->modify('-30 minutes');
             $handle->backfill([

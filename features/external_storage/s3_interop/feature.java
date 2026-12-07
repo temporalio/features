@@ -30,6 +30,8 @@ import java.util.Base64;
 import java.util.Map;
 import software.amazon.awssdk.core.async.AsyncRequestBody;
 import software.amazon.awssdk.core.async.AsyncResponseTransformer;
+import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
+import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
 import software.amazon.awssdk.services.s3.S3AsyncClient;
 
 @WorkflowInterface
@@ -38,6 +40,7 @@ public interface feature extends Feature {
   String ENDPOINT = System.getenv("TEMPORAL_FEATURES_S3_ENDPOINT");
   String DRIVER_NAME = "aws.s3driver";
   String REFERENCE_TYPE = "temporal.api.sdk.v1.ExternalStorageReference";
+  String REFERENCE_MARKER = "__temporal_external_storage_reference";
   String SIGNAL = "foreign";
   String FOREIGN_VALUE = "hello";
   String FOREIGN_PAYLOAD = "ChYKCGVuY29kaW5nEgpqc29uL3BsYWluEgciaGVsbG8i";
@@ -113,6 +116,7 @@ public interface feature extends Feature {
           Payload.newBuilder()
               .putMetadata("encoding", ByteString.copyFromUtf8("json/protobuf"))
               .putMetadata("messageType", ByteString.copyFromUtf8(REFERENCE_TYPE))
+              .putMetadata(REFERENCE_MARKER, ByteString.copyFromUtf8("true"))
               .setData(ByteString.copyFromUtf8(JsonFormat.printer().print(reference)))
               .build();
       runner
@@ -187,7 +191,10 @@ public interface feature extends Feature {
     }
 
     private static S3AsyncClient newS3Client() {
-      var builder = S3AsyncClient.builder();
+      var builder =
+          S3AsyncClient.builder()
+              .requestChecksumCalculation(RequestChecksumCalculation.WHEN_REQUIRED)
+              .responseChecksumValidation(ResponseChecksumValidation.WHEN_REQUIRED);
       if (ENDPOINT != null && !ENDPOINT.isEmpty()) {
         builder.endpointOverride(URI.create(ENDPOINT)).forcePathStyle(true);
       }

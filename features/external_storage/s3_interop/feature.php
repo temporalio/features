@@ -31,6 +31,7 @@ use Webmozart\Assert\Assert;
 
 const DRIVER_NAME = 'aws.s3driver';
 const REFERENCE_TYPE = 'temporal.api.sdk.v1.ExternalStorageReference';
+const REFERENCE_MARKER = '__temporal_external_storage_reference';
 const SIGNAL = 'foreign';
 const FOREIGN_VALUE = 'hello';
 const FOREIGN_PAYLOAD = 'ChYKCGVuY29kaW5nEgpqc29uL3BsYWluEgciaGVsbG8i';
@@ -112,7 +113,11 @@ class FeatureChecker
                 ->setWorkflowExecution($execution)
                 ->setSignalName(SIGNAL)
                 ->setInput(new Payloads(['payloads' => [new Payload([
-                    'metadata' => ['encoding' => 'json/protobuf', 'messageType' => REFERENCE_TYPE],
+                    'metadata' => [
+                        'encoding' => 'json/protobuf',
+                        'messageType' => REFERENCE_TYPE,
+                        REFERENCE_MARKER => 'true',
+                    ],
                     'data' => $reference->serializeToJsonString(),
                 ])]])),
         );

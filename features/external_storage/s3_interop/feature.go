@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -28,21 +29,22 @@ import (
 )
 
 const (
-	envBucket      = "TEMPORAL_FEATURES_S3_BUCKET"
-	envEndpoint    = "TEMPORAL_FEATURES_S3_ENDPOINT"
-	driverName     = "aws.s3driver"
-	referenceType  = "temporal.api.sdk.v1.ExternalStorageReference"
-	signalName     = "foreign"
-	foreignValue   = "hello"
-	foreignPayload = "ChYKCGVuY29kaW5nEgpqc29uL3BsYWluEgciaGVsbG8i"
-	foreignHash    = "1b8435174847de88db3a8c5a764295d62add152743b3a9a730796a4c090caf8c"
-	inputHash      = "8016abfa3587d601e521edf45b84c3fca4ef12f10d6b470d4c4aa0eab0f82f1a"
+	envBucket       = "TEMPORAL_FEATURES_S3_BUCKET"
+	envEndpoint     = "TEMPORAL_FEATURES_S3_ENDPOINT"
+	driverName      = "aws.s3driver"
+	referenceType   = "temporal.api.sdk.v1.ExternalStorageReference"
+	referenceMarker = "__temporal_external_storage_reference"
+	signalName      = "foreign"
+	foreignValue    = "hello"
+	foreignPayload  = "ChYKCGVuY29kaW5nEgpqc29uL3BsYWluEgciaGVsbG8i"
+	foreignHash     = "1b8435174847de88db3a8c5a764295d62add152743b3a9a730796a4c090caf8c"
+	inputHash       = "8016abfa3587d601e521edf45b84c3fca4ef12f10d6b470d4c4aa0eab0f82f1a"
 )
 
 var (
-	input    = strings.Repeat("x", 300*1024)
-	bucket   = os.Getenv(envBucket)
-	s3Client = newS3Client()
+	input         = strings.Repeat("x", 300*1024)
+	s3Client      = sync.OnceValue(newS3Client)
+	storageClient = sync.OnceValue(func() s3driver.Client { return awssdkv2.NewClient(s3Client()) })
 )
 
 var Feature = harness.Feature{
@@ -63,7 +65,7 @@ func Workflow(ctx workflow.Context, value string) (string, error) {
 }
 
 func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error) {
-	if bucket == "" {
+	if bucket() == "" {
 		return nil, r.Skip(envBucket + " is not set")
 	}
 
@@ -81,7 +83,7 @@ func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error)
 	}
 
 	reference, err := json.Marshal(storageReference{DriverName: driverName, ClaimData: map[string]string{
-		"bucket":         bucket,
+		"bucket":         bucket(),
 		"key":            foreignKey(),
 		"hash_algorithm": "sha256",
 		"hash_value":     foreignHash,
@@ -95,8 +97,12 @@ func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error)
 		WorkflowExecution: &commonpb.WorkflowExecution{WorkflowId: run.GetID(), RunId: run.GetRunID()},
 		SignalName:        signalName,
 		Input: &commonpb.Payloads{Payloads: []*commonpb.Payload{{
-			Metadata: map[string][]byte{"encoding": []byte("json/protobuf"), "messageType": []byte(referenceType)},
-			Data:     reference,
+			Metadata: map[string][]byte{
+				"encoding":      []byte("json/protobuf"),
+				"messageType":   []byte(referenceType),
+				referenceMarker: []byte("true"),
+			},
+			Data: reference,
 		}}},
 	})
 	return run, err
@@ -167,7 +173,7 @@ func checkReference(r *harness.Runner, payload *commonpb.Payload, key string) st
 	var reference storageReference
 	r.Require.NoError(json.Unmarshal(payload.GetData(), &reference))
 	r.Require.Equal(storageReference{DriverName: driverName, ClaimData: map[string]string{
-		"bucket":         bucket,
+		"bucket":         bucket(),
 		"key":            key,
 		"hash_algorithm": "sha256",
 		"hash_value":     inputHash,
@@ -179,10 +185,11 @@ func foreignKey() string {
 	return "v0/d/sha256/" + foreignHash
 }
 
+func bucket() string {
+	return os.Getenv(envBucket)
+}
+
 func newS3Client() *s3.Client {
-	if bucket == "" {
-		return nil
-	}
 	cfg, err := awsconfig.LoadDefaultConfig(context.Background())
 	if err != nil {
 		panic(err)
@@ -196,12 +203,9 @@ func newS3Client() *s3.Client {
 }
 
 func externalStorage() converter.ExternalStorage {
-	if s3Client == nil {
-		return converter.ExternalStorage{}
-	}
 	driver, err := s3driver.NewDriver(s3driver.Options{
-		Client: awssdkv2.NewClient(s3Client),
-		Bucket: s3driver.StaticBucket(bucket),
+		Client: lazyStorageClient{},
+		Bucket: func(converter.StorageDriverStoreContext, *commonpb.Payload) string { return bucket() },
 	})
 	if err != nil {
 		panic(err)
@@ -210,15 +214,29 @@ func externalStorage() converter.ExternalStorage {
 }
 
 func putObject(ctx context.Context, key string, data []byte) error {
-	_, err := s3Client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(key), Body: strings.NewReader(string(data))})
+	_, err := s3Client().PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket()), Key: aws.String(key), Body: strings.NewReader(string(data))})
 	return err
 }
 
 func getObject(ctx context.Context, key string) ([]byte, error) {
-	output, err := s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	output, err := s3Client().GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket()), Key: aws.String(key)})
 	if err != nil {
 		return nil, err
 	}
 	defer output.Body.Close()
 	return io.ReadAll(output.Body)
+}
+
+type lazyStorageClient struct{}
+
+func (lazyStorageClient) PutObject(ctx context.Context, bucket, key string, data []byte) error {
+	return storageClient().PutObject(ctx, bucket, key, data)
+}
+
+func (lazyStorageClient) ObjectExists(ctx context.Context, bucket, key string) (bool, error) {
+	return storageClient().ObjectExists(ctx, bucket, key)
+}
+
+func (lazyStorageClient) GetObject(ctx context.Context, bucket, key string) ([]byte, error) {
+	return storageClient().GetObject(ctx, bucket, key)
 }

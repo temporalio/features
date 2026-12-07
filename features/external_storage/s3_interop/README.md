@@ -15,7 +15,8 @@ The feature:
 
 # Configuration
 
-The feature is skipped if `TEMPORAL_FEATURES_S3_BUCKET` is not set. It uses these environment variables:
+The runner starts an in-memory S3 server for the `external_storage` features and sets these environment
+variables. To use another S3 server, set them before the run:
 
 * `TEMPORAL_FEATURES_S3_BUCKET` - the bucket. It must exist.
 * `TEMPORAL_FEATURES_S3_ENDPOINT` - an optional S3-compatible endpoint, for example MinIO. Path-style

@@ -11,8 +11,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/temporalio/features/harness/go/harness"
@@ -24,23 +24,26 @@ import (
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
-	bucket          = "features"
-	driverName      = "aws.s3driver"
-	referenceType   = "temporal.api.sdk.v1.ExternalStorageReference"
-	referenceMarker = "__temporal_external_storage_reference"
-	signalName      = "foreign"
-	foreignValue    = "hello"
-	foreignPayload  = "ChYKCGVuY29kaW5nEgpqc29uL3BsYWluEgciaGVsbG8i"
-	foreignHash     = "1b8435174847de88db3a8c5a764295d62add152743b3a9a730796a4c090caf8c"
-	inputHash       = "8016abfa3587d601e521edf45b84c3fca4ef12f10d6b470d4c4aa0eab0f82f1a"
+	bucket               = "temporal-features"
+	driverName           = "aws.s3driver"
+	referenceType        = "temporal.api.sdk.v1.ExternalStorageReference"
+	workflowID           = "s3-interop"
+	foreignSignal        = "foreign"
+	doneSignal           = "done"
+	payloadSizeThreshold = 1024
+	namespacePlaceholder = "namespace"
+	recordEnv            = "TEMPORAL_FEATURES_S3_INTEROP_RECORD"
+	recordPrefix         = "go."
 )
 
 var (
-	input = strings.Repeat("x", 300*1024)
-	store = sync.OnceValue(newFileClient)
+	value = strings.Repeat("x", 2*payloadSizeThreshold)
+	store = newFileClient()
 )
 
 var Feature = harness.Feature{
@@ -51,53 +54,64 @@ var Feature = harness.Feature{
 	ClientOptions: client.Options{ExternalStorage: externalStorage()},
 }
 
-func Workflow(ctx workflow.Context, value string) (string, error) {
-	var foreign string
-	workflow.GetSignalChannel(ctx, signalName).Receive(ctx, &foreign)
-	if foreign != foreignValue {
-		return "", fmt.Errorf("foreign payload is %q, expected %q", foreign, foreignValue)
+func Workflow(ctx workflow.Context, input string) (string, error) {
+	var expected int
+	workflow.GetSignalChannel(ctx, doneSignal).Receive(ctx, &expected)
+
+	foreign := workflow.GetSignalChannel(ctx, foreignSignal)
+	received := 0
+	var payload string
+	for foreign.ReceiveAsync(&payload) {
+		if payload != input {
+			return "", fmt.Errorf("foreign payload %d differs from the input", received)
+		}
+		received++
 	}
-	return value, nil
+	if received != expected {
+		return "", fmt.Errorf("received %d foreign payloads, expected %d", received, expected)
+	}
+	return input, nil
 }
 
 func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error) {
-	data, _ := base64.StdEncoding.DecodeString(foreignPayload)
-	if err := store().PutObject(ctx, bucket, foreignKey(), data); err != nil {
+	records, err := loadRecords(r, "")
+	if err != nil {
 		return nil, err
+	}
+	references := make([]*commonpb.Payload, 0, len(records))
+	for name, rec := range records {
+		relocated := rec.relocate(name)
+		reference, err := relocated.parseReference()
+		if err != nil {
+			return nil, err
+		}
+		if err := store.PutObject(ctx, reference.ClaimData["bucket"], reference.ClaimData["key"], rec.Object); err != nil {
+			return nil, err
+		}
+		references = append(references, relocated.Reference)
 	}
 
 	run, err := r.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+		ID:                       workflowID,
 		TaskQueue:                r.TaskQueue,
 		WorkflowExecutionTimeout: time.Minute,
-	}, Workflow, input)
+	}, Workflow, value)
 	if err != nil {
 		return nil, err
 	}
 
-	reference, err := json.Marshal(storageReference{DriverName: driverName, ClaimData: map[string]string{
-		"bucket":         bucket,
-		"key":            foreignKey(),
-		"hash_algorithm": "sha256",
-		"hash_value":     foreignHash,
-	}})
-	if err != nil {
-		return nil, err
+	for _, reference := range references {
+		_, err = r.Client.WorkflowService().SignalWorkflowExecution(ctx, &workflowservice.SignalWorkflowExecutionRequest{
+			Namespace:         r.Namespace,
+			WorkflowExecution: &commonpb.WorkflowExecution{WorkflowId: run.GetID(), RunId: run.GetRunID()},
+			SignalName:        foreignSignal,
+			Input:             &commonpb.Payloads{Payloads: []*commonpb.Payload{reference}},
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
-
-	_, err = r.Client.WorkflowService().SignalWorkflowExecution(ctx, &workflowservice.SignalWorkflowExecutionRequest{
-		Namespace:         r.Namespace,
-		WorkflowExecution: &commonpb.WorkflowExecution{WorkflowId: run.GetID(), RunId: run.GetRunID()},
-		SignalName:        signalName,
-		Input: &commonpb.Payloads{Payloads: []*commonpb.Payload{{
-			Metadata: map[string][]byte{
-				"encoding":      []byte("json/protobuf"),
-				"messageType":   []byte(referenceType),
-				referenceMarker: []byte("true"),
-			},
-			Data: reference,
-		}}},
-	})
-	return run, err
+	return run, r.Client.SignalWorkflow(ctx, run.GetID(), run.GetRunID(), doneSignal, len(records))
 }
 
 func checkResult(ctx context.Context, r *harness.Runner, run client.WorkflowRun) error {
@@ -105,7 +119,7 @@ func checkResult(ctx context.Context, r *harness.Runner, run client.WorkflowRun)
 	if err := run.Get(ctx, &result); err != nil {
 		return err
 	}
-	r.Require.Equal(input, result)
+	r.Require.Equal(value, result)
 
 	response, err := r.Client.WorkflowService().GetWorkflowExecutionHistory(ctx, &workflowservice.GetWorkflowExecutionHistoryRequest{
 		Namespace: r.Namespace,
@@ -128,16 +142,36 @@ func checkResult(ctx context.Context, r *harness.Runner, run client.WorkflowRun)
 	r.Require.NotNil(started)
 	r.Require.NotNil(completed)
 
-	prefix := "v0/ns/" + r.Namespace + "/wt/" + started.GetWorkflowType().GetName() + "/wi/" + run.GetID()
-	inputKey := checkReference(r, started.GetInput().GetPayloads()[0], prefix+"/ri/null/d/sha256/"+inputHash)
-	checkReference(r, completed.GetResult().GetPayloads()[0], prefix+"/ri/"+run.GetRunID()+"/d/sha256/"+inputHash)
+	prefix := "v0/ns/" + r.Namespace + "/wt/" + started.GetWorkflowType().GetName() + "/wi/" + workflowID
+	input := started.GetInput().GetPayloads()[0]
+	object := checkReference(ctx, r, input, prefix+"/ri/null/d/sha256/")
+	checkReference(ctx, r, completed.GetResult().GetPayloads()[0], prefix+"/ri/"+run.GetRunID()+"/d/sha256/")
 
-	object, err := store().GetObject(ctx, bucket, inputKey)
+	current := newRecord(r, input, object)
+	if os.Getenv(recordEnv) != "" {
+		return current.save(r)
+	}
+	recorded, err := loadRecords(r, recordPrefix)
 	if err != nil {
 		return err
 	}
-	digest := sha256.Sum256(object)
-	r.Require.Equal(inputHash, hex.EncodeToString(digest[:]))
+	currentReference, err := current.parseReference()
+	if err != nil {
+		return err
+	}
+	for name, rec := range recorded {
+		reference, err := rec.parseReference()
+		if err != nil {
+			return err
+		}
+		r.Require.Equal(rec.Reference.GetMetadata(), current.Reference.GetMetadata(), "metadata differs from %s", name)
+		r.Require.Equal(reference, currentReference, "reference differs from %s", name)
+		r.Require.True(proto.Equal(
+			&commonpb.Payload{ExternalPayloads: rec.Reference.GetExternalPayloads()},
+			&commonpb.Payload{ExternalPayloads: current.Reference.GetExternalPayloads()},
+		), "external payloads differ from %s", name)
+		r.Require.Equal(rec.Object, current.Object, "object differs from %s", name)
+	}
 	return nil
 }
 
@@ -158,34 +192,128 @@ type storageReference struct {
 	ClaimData  map[string]string `json:"claimData"`
 }
 
-func checkReference(r *harness.Runner, payload *commonpb.Payload, key string) string {
+func checkReference(ctx context.Context, r *harness.Runner, payload *commonpb.Payload, keyPrefix string) []byte {
 	r.Require.Equal("json/protobuf", string(payload.GetMetadata()["encoding"]))
 	r.Require.Equal(referenceType, string(payload.GetMetadata()["messageType"]))
 
 	var reference storageReference
 	r.Require.NoError(json.Unmarshal(payload.GetData(), &reference))
-	r.Require.Equal(storageReference{DriverName: driverName, ClaimData: map[string]string{
-		"bucket":         bucket,
-		"key":            key,
-		"hash_algorithm": "sha256",
-		"hash_value":     inputHash,
-	}}, reference)
-	return key
+	r.Require.Equal(driverName, reference.DriverName)
+	r.Require.Equal(bucket, reference.ClaimData["bucket"])
+	r.Require.Equal("sha256", reference.ClaimData["hash_algorithm"])
+	r.Require.Equal(keyPrefix+reference.ClaimData["hash_value"], reference.ClaimData["key"])
+
+	object, err := store.GetObject(ctx, bucket, reference.ClaimData["key"])
+	r.Require.NoError(err)
+	digest := sha256.Sum256(object)
+	r.Require.Equal(reference.ClaimData["hash_value"], hex.EncodeToString(digest[:]))
+
+	stored := &commonpb.Payload{}
+	r.Require.NoError(proto.Unmarshal(object, stored))
+	var decoded string
+	r.Require.NoError(converter.GetDefaultDataConverter().FromPayload(stored, &decoded))
+	r.Require.Equal(value, decoded)
+	return object
 }
 
-func foreignKey() string {
-	return "v0/d/sha256/" + foreignHash
+type record struct {
+	Reference *commonpb.Payload
+	Object    []byte
+}
+
+type recordFile struct {
+	Reference json.RawMessage `json:"reference"`
+	Object    string          `json:"object"`
+}
+
+func newRecord(r *harness.Runner, reference *commonpb.Payload, object []byte) record {
+	scrubbed := proto.Clone(reference).(*commonpb.Payload)
+	scrubbed.Data = []byte(strings.ReplaceAll(string(scrubbed.GetData()), r.Namespace, namespacePlaceholder))
+	return record{Reference: scrubbed, Object: object}
+}
+
+func (rec record) relocate(name string) record {
+	relocated := proto.Clone(rec.Reference).(*commonpb.Payload)
+	namespace := "/ns/" + namespacePlaceholder + "/"
+	relocated.Data = []byte(strings.ReplaceAll(string(relocated.GetData()), namespace, "/ns/"+strings.TrimSuffix(name, ".json")+"/"))
+	return record{Reference: relocated, Object: rec.Object}
+}
+
+func (rec record) parseReference() (storageReference, error) {
+	var reference storageReference
+	err := json.Unmarshal(rec.Reference.GetData(), &reference)
+	return reference, err
+}
+
+func (rec record) save(r *harness.Runner) error {
+	reference, err := protojson.Marshal(rec.Reference)
+	if err != nil {
+		return err
+	}
+	content, err := json.MarshalIndent(recordFile{
+		Reference: reference,
+		Object:    base64.StdEncoding.EncodeToString(rec.Object),
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dataDir(r), recordPrefix+sdkVersion()+".json"), append(content, '\n'), 0o644)
+}
+
+func loadRecords(r *harness.Runner, prefix string) (map[string]record, error) {
+	files, err := filepath.Glob(filepath.Join(dataDir(r), prefix+"*.json"))
+	if err != nil {
+		return nil, err
+	}
+	records := map[string]record{}
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		var stored recordFile
+		if err := json.Unmarshal(content, &stored); err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+		reference := &commonpb.Payload{}
+		if err := protojson.Unmarshal(stored.Reference, reference); err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+		object, err := base64.StdEncoding.DecodeString(stored.Object)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+		records[filepath.Base(file)] = record{Reference: reference, Object: object}
+	}
+	return records, nil
+}
+
+func dataDir(r *harness.Runner) string {
+	return filepath.Join(r.Feature.AbsDir, "data")
+}
+
+func sdkVersion() string {
+	info, _ := debug.ReadBuildInfo()
+	for _, dep := range info.Deps {
+		if dep.Path == "go.temporal.io/sdk" {
+			return strings.TrimPrefix(dep.Version, "v")
+		}
+	}
+	return "unknown"
 }
 
 func externalStorage() converter.ExternalStorage {
 	driver, err := s3driver.NewDriver(s3driver.Options{
-		Client: lazyFileClient{},
+		Client: store,
 		Bucket: s3driver.StaticBucket(bucket),
 	})
 	if err != nil {
 		panic(err)
 	}
-	return converter.ExternalStorage{Drivers: []converter.StorageDriver{driver}}
+	return converter.ExternalStorage{
+		Drivers:              []converter.StorageDriver{driver},
+		PayloadSizeThreshold: payloadSizeThreshold,
+	}
 }
 
 type fileClient struct {
@@ -222,18 +350,4 @@ func (c fileClient) ObjectExists(_ context.Context, bucket, key string) (bool, e
 
 func (c fileClient) GetObject(_ context.Context, bucket, key string) ([]byte, error) {
 	return os.ReadFile(c.path(bucket, key))
-}
-
-type lazyFileClient struct{}
-
-func (lazyFileClient) PutObject(ctx context.Context, bucket, key string, data []byte) error {
-	return store().PutObject(ctx, bucket, key, data)
-}
-
-func (lazyFileClient) ObjectExists(ctx context.Context, bucket, key string) (bool, error) {
-	return store().ObjectExists(ctx, bucket, key)
-}
-
-func (lazyFileClient) GetObject(ctx context.Context, bucket, key string) ([]byte, error) {
-	return store().GetObject(ctx, bucket, key)
 }

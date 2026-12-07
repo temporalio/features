@@ -45,7 +45,13 @@ final class Runner
 
         $s3Bucket = (string) \getenv('TEMPORAL_FEATURES_S3_BUCKET');
         if ($s3Bucket !== '') {
-            $rrCommand = [...$rrCommand, '-o', "temporal.external_storage.s3.bucket={$s3Bucket}"];
+            $rrCommand = [
+                ...$rrCommand,
+                '-o',
+                "temporal.external_storage.s3.bucket={$s3Bucket}",
+                '-o',
+                'temporal.external_storage.payload_size_threshold=1024',
+            ];
             $s3Endpoint = (string) \getenv('TEMPORAL_FEATURES_S3_ENDPOINT');
             if ($s3Endpoint !== '') {
                 $rrCommand = [

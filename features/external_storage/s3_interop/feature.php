@@ -171,11 +171,7 @@ class FeatureChecker
         }
 
         foreach (self::loadRecords(RECORD_PREFIX) as $name => [$reference, $recordedObject]) {
-            Assert::same(
-                \iterator_to_array($reference->getMetadata()),
-                \iterator_to_array($current->getMetadata()),
-                "metadata differs from $name",
-            );
+            Assert::same(self::metadata($reference), self::metadata($current), "metadata differs from $name");
             Assert::same(self::referenceData($reference), self::referenceData($current), "reference differs from $name");
             Assert::same(
                 self::externalPayloadSizes($reference),
@@ -225,6 +221,17 @@ class FeatureChecker
         $reference->mergeFromJsonString($payload->getData(), true);
 
         return $reference;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private static function metadata(Payload $payload): array
+    {
+        $metadata = \iterator_to_array($payload->getMetadata());
+        \ksort($metadata);
+
+        return $metadata;
     }
 
     /**

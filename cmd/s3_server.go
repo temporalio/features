@@ -3,7 +3,6 @@ package cmd
 import (
 	"net"
 	"net/http"
-	"os"
 	"strings"
 
 	"github.com/johannesboyne/gofakes3"
@@ -19,8 +18,8 @@ const (
 )
 
 type s3Server struct {
-	server   http.Server
-	previous map[string]*string
+	server http.Server
+	env    []string
 }
 
 func batchNeedsS3(batch runBatch) bool {
@@ -42,38 +41,22 @@ func startS3Server(logger log.Logger) (*s3Server, error) {
 		return nil, err
 	}
 
-	srv := &s3Server{previous: map[string]*string{}}
+	srv := &s3Server{env: []string{
+		s3BucketEnv + "=" + s3Bucket,
+		s3EndpointEnv + "=http://" + l.Addr().String(),
+		"AWS_ACCESS_KEY_ID=features",
+		"AWS_SECRET_ACCESS_KEY=features",
+		"AWS_REGION=us-east-1",
+	}}
 	srv.server.Handler = gofakes3.New(backend).Server()
 	go func() {
 		if err := srv.server.Serve(l); err != http.ErrServerClosed {
 			logger.Error("S3 server failed", "error", err)
 		}
 	}()
-
-	srv.setEnv(s3BucketEnv, s3Bucket)
-	srv.setEnv(s3EndpointEnv, "http://"+l.Addr().String())
-	srv.setEnv("AWS_ACCESS_KEY_ID", "features")
-	srv.setEnv("AWS_SECRET_ACCESS_KEY", "features")
-	srv.setEnv("AWS_REGION", "us-east-1")
 	return srv, nil
 }
 
-func (s *s3Server) setEnv(name, value string) {
-	if previous, ok := os.LookupEnv(name); ok {
-		s.previous[name] = &previous
-	} else {
-		s.previous[name] = nil
-	}
-	_ = os.Setenv(name, value)
-}
-
 func (s *s3Server) Close() error {
-	for name, previous := range s.previous {
-		if previous == nil {
-			_ = os.Unsetenv(name)
-		} else {
-			_ = os.Setenv(name, *previous)
-		}
-	}
 	return s.server.Close()
 }

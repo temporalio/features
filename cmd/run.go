@@ -80,6 +80,7 @@ type RunConfig struct {
 	SummaryURI                string
 	HTTPProxyURL              string
 	NamespaceCapabilitiesJSON string
+	S3Env                     []string
 }
 
 // dockerRunFlags are a subset of flags that apply when running in a docker container
@@ -494,7 +495,8 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 		if err != nil {
 			return fmt.Errorf("could not start S3 server: %w", err)
 		}
-		r.log.Info("Started S3 server", "Endpoint", os.Getenv(s3EndpointEnv))
+		config.S3Env = s3.env
+		r.log.Info("Started S3 server", "Env", s3.env)
 		defer s3.Close()
 	}
 

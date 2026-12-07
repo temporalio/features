@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/temporalio/features/harness/go/cmd"
@@ -79,6 +80,12 @@ func (r *Runner) RunPhpExternal(ctx context.Context, run *cmd.Run) error {
 	cmd, err := r.program.NewCommand(ctx, args...)
 	if err == nil {
 		applyNamespaceCapabilitiesEnv(cmd, r.config.NamespaceCapabilitiesJSON)
+		if len(r.config.S3Env) > 0 {
+			if len(cmd.Env) == 0 {
+				cmd.Env = os.Environ()
+			}
+			cmd.Env = append(cmd.Env, r.config.S3Env...)
+		}
 		// r.log.Debug("Running PHP separately", "Args", cmd.Args)
 		err = cmd.Run()
 	}

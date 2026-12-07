@@ -489,7 +489,7 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 		defer proxyServer.Close()
 	}
 
-	if batchNeedsS3(batch) && os.Getenv(s3BucketEnv) == "" {
+	if config.Lang == "php" && batchNeedsS3(batch) && os.Getenv(s3BucketEnv) == "" {
 		s3, err := startS3Server(r.log)
 		if err != nil {
 			return fmt.Errorf("could not start S3 server: %w", err)

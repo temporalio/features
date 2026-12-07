@@ -14,7 +14,7 @@ import io.temporal.client.WorkflowClientOptions;
 import io.temporal.failure.ApplicationFailure;
 import io.temporal.payload.storage.ExternalStorage;
 import io.temporal.payload.storage.s3driver.S3StorageDriver;
-import io.temporal.payload.storage.s3driver.awssdkv2.S3AsyncClientAdapter;
+import io.temporal.payload.storage.s3driver.S3StorageDriverClient;
 import io.temporal.sdkfeatures.Feature;
 import io.temporal.sdkfeatures.Run;
 import io.temporal.sdkfeatures.Runner;
@@ -22,22 +22,20 @@ import io.temporal.workflow.SignalMethod;
 import io.temporal.workflow.Workflow;
 import io.temporal.workflow.WorkflowInterface;
 import io.temporal.workflow.WorkflowMethod;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.math.BigInteger;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.Map;
-import software.amazon.awssdk.core.async.AsyncRequestBody;
-import software.amazon.awssdk.core.async.AsyncResponseTransformer;
-import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
-import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
-import software.amazon.awssdk.services.s3.S3AsyncClient;
+import java.util.concurrent.CompletableFuture;
 
 @WorkflowInterface
 public interface feature extends Feature {
-  String BUCKET = System.getenv("TEMPORAL_FEATURES_S3_BUCKET");
-  String ENDPOINT = System.getenv("TEMPORAL_FEATURES_S3_ENDPOINT");
+  String BUCKET = "features";
   String DRIVER_NAME = "aws.s3driver";
   String REFERENCE_TYPE = "temporal.api.sdk.v1.ExternalStorageReference";
   String REFERENCE_MARKER = "__temporal_external_storage_reference";
@@ -48,7 +46,7 @@ public interface feature extends Feature {
   String FOREIGN_KEY = "v0/d/sha256/" + FOREIGN_HASH;
   String INPUT_HASH = "8016abfa3587d601e521edf45b84c3fca4ef12f10d6b470d4c4aa0eab0f82f1a";
   String INPUT = "x".repeat(300 * 1024);
-  S3AsyncClient S3 = BUCKET == null ? null : Impl.newS3Client();
+  FileClient STORE = new FileClient(Impl.temporaryDirectory());
 
   @WorkflowMethod
   String workflow(String value);
@@ -76,29 +74,15 @@ public interface feature extends Feature {
 
     @Override
     public void workflowClientOptions(WorkflowClientOptions.Builder builder) {
-      if (S3 == null) {
-        return;
-      }
       builder.setExternalStorage(
           ExternalStorage.newBuilder()
-              .setDriver(
-                  S3StorageDriver.newBuilder()
-                      .setClient(new S3AsyncClientAdapter(S3))
-                      .setBucket(BUCKET)
-                      .build())
+              .setDriver(S3StorageDriver.newBuilder().setClient(STORE).setBucket(BUCKET).build())
               .build());
     }
 
     @Override
     public Run execute(Runner runner) throws Exception {
-      if (S3 == null) {
-        runner.skip("TEMPORAL_FEATURES_S3_BUCKET is not set");
-      }
-
-      S3.putObject(
-              b -> b.bucket(BUCKET).key(FOREIGN_KEY),
-              AsyncRequestBody.fromBytes(Base64.getDecoder().decode(FOREIGN_PAYLOAD)))
-          .get();
+      STORE.putObject(BUCKET, FOREIGN_KEY, Base64.getDecoder().decode(FOREIGN_PAYLOAD)).get();
 
       var run = runner.executeSingleWorkflow(null, INPUT);
 
@@ -163,10 +147,7 @@ public interface feature extends Feature {
           completed.getResult().getPayloads(0),
           prefix + "/ri/" + run.execution.getRunId() + "/d/sha256/" + INPUT_HASH);
 
-      var object =
-          S3.getObject(b -> b.bucket(BUCKET).key(inputKey), AsyncResponseTransformer.toBytes())
-              .get()
-              .asByteArray();
+      var object = STORE.getObject(BUCKET, inputKey).get();
       var digest = MessageDigest.getInstance("SHA-256").digest(object);
       assertEquals(INPUT_HASH, String.format("%064x", new BigInteger(1, digest)));
     }
@@ -190,15 +171,47 @@ public interface feature extends Feature {
           reference.getClaimDataMap());
     }
 
-    private static S3AsyncClient newS3Client() {
-      var builder =
-          S3AsyncClient.builder()
-              .requestChecksumCalculation(RequestChecksumCalculation.WHEN_REQUIRED)
-              .responseChecksumValidation(ResponseChecksumValidation.WHEN_REQUIRED);
-      if (ENDPOINT != null && !ENDPOINT.isEmpty()) {
-        builder.endpointOverride(URI.create(ENDPOINT)).forcePathStyle(true);
+    private static Path temporaryDirectory() {
+      try {
+        return Files.createTempDirectory("s3-interop-");
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
       }
-      return builder.build();
+    }
+  }
+
+  class FileClient implements S3StorageDriverClient {
+    private final Path root;
+
+    FileClient(Path root) {
+      this.root = root;
+    }
+
+    @Override
+    public CompletableFuture<Void> putObject(String bucket, String key, byte[] data) {
+      try {
+        var file = root.resolve(bucket).resolve(key);
+        Files.createDirectories(file.getParent());
+        Files.write(file, data);
+        return CompletableFuture.completedFuture(null);
+      } catch (IOException e) {
+        return CompletableFuture.failedFuture(e);
+      }
+    }
+
+    @Override
+    public CompletableFuture<Boolean> objectExists(String bucket, String key) {
+      return CompletableFuture.completedFuture(Files.exists(root.resolve(bucket).resolve(key)));
+    }
+
+    @Override
+    public CompletableFuture<byte[]> getObject(String bucket, String key) {
+      try {
+        return CompletableFuture.completedFuture(
+            Files.readAllBytes(root.resolve(bucket).resolve(key)));
+      } catch (IOException e) {
+        return CompletableFuture.failedFuture(e);
+      }
     }
   }
 }

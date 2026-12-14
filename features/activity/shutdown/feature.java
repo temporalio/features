@@ -1,6 +1,7 @@
 package activity.shutdown;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.temporal.activity.ActivityInterface;
 import io.temporal.activity.ActivityMethod;
@@ -13,9 +14,11 @@ import io.temporal.sdkfeatures.Feature;
 import io.temporal.sdkfeatures.Run;
 import io.temporal.sdkfeatures.Runner;
 import io.temporal.worker.WorkerFactory;
+import io.temporal.workflow.Async;
 import io.temporal.workflow.WorkflowInterface;
 import io.temporal.workflow.WorkflowMethod;
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 @ActivityInterface
@@ -37,6 +40,7 @@ public interface feature extends Feature {
   void cancelIgnore();
 
   class Impl implements feature, ShutdownWorkflow {
+    private final CountDownLatch activitiesStarted = new CountDownLatch(3);
     private WorkerFactory initialFactory;
 
     @Override
@@ -53,13 +57,18 @@ public interface feature extends Feature {
               feature.class,
               builder ->
                   builder
-                      .setScheduleToCloseTimeout(Duration.ofMillis(300))
+                      // Long enough for a slow pickup, shorter than cancelIgnore's 15s sleep.
+                      .setScheduleToCloseTimeout(Duration.ofSeconds(10))
                       .setRetryOptions(RetryOptions.newBuilder().setMaximumAttempts(1).build()));
 
-      gracefulActivities.cancelSuccess();
+      var success = Async.procedure(gracefulActivities::cancelSuccess);
+      var failure = Async.procedure(gracefulActivities::cancelFailure);
+      var ignore = Async.procedure(ignoringActivities::cancelIgnore);
+
+      success.get();
 
       try {
-        gracefulActivities.cancelFailure();
+        failure.get();
         throw ApplicationFailure.newFailure("expected failure", "NoError");
       } catch (ActivityFailure e) {
         if (!(e.getCause() instanceof ApplicationFailure)
@@ -69,7 +78,7 @@ public interface feature extends Feature {
       }
 
       try {
-        ignoringActivities.cancelIgnore();
+        ignore.get();
         throw ApplicationFailure.newFailure("expected timeout", "NoError");
       } catch (ActivityFailure e) {
         if (e.getCause() instanceof TimeoutFailure) {
@@ -84,17 +93,20 @@ public interface feature extends Feature {
 
     @Override
     public void cancelSuccess() {
+      activitiesStarted.countDown();
       waitForShutdown();
     }
 
     @Override
     public void cancelFailure() {
+      activitiesStarted.countDown();
       waitForShutdown();
       throw ApplicationFailure.newFailure("worker is shutting down", "Shutdown");
     }
 
     @Override
     public void cancelIgnore() {
+      activitiesStarted.countDown();
       try {
         Thread.sleep(15000);
       } catch (InterruptedException e) {
@@ -119,8 +131,9 @@ public interface feature extends Feature {
       this.initialFactory = runner.getWorkerFactory();
       var run = runner.executeSingleParameterlessWorkflow();
 
-      // Wait for activity task to be scheduled
-      runner.waitForActivityTaskScheduled(run, Duration.ofSeconds(5));
+      assertTrue(
+          activitiesStarted.await(10, TimeUnit.SECONDS),
+          "Activities did not all start before shutdown");
 
       runner.getWorkerFactory().shutdown();
       runner.getWorkerFactory().awaitTermination(1, TimeUnit.SECONDS);

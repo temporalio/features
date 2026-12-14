@@ -69,6 +69,8 @@ public class PreparedFeature {
           serialization_context.failure.feature.Impl.class,
           serialization_context.local_activity_payloads.feature.Impl.class,
           serialization_context.workflow_payloads.feature.Impl.class,
+          side_effect.callback_failure.feature.Impl.class,
+          side_effect.callback_failure_caught.feature.Impl.class,
           signal.external.feature.Impl.class,
           update.activities.feature.Impl.class,
           update.async_accepted.feature.Impl.class,

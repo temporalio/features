@@ -64,8 +64,10 @@ public static class App
     /// Run this harness with the given args.
     /// </summary>
     /// <param name="args">CLI args.</param>
-    /// <returns>Task for completion.</returns>
-    public static Task RunAsync(string[] args) => CreateCommand().InvokeAsync(args);
+    /// <returns>Task with the process exit code. This is non-zero if the command
+    /// handler throws (e.g. the SDK fails to load), so callers should return it
+    /// as the process exit code.</returns>
+    public static Task<int> RunAsync(string[] args) => CreateCommand().InvokeAsync(args);
 
     private static Command CreateCommand()
     {
@@ -162,7 +164,7 @@ public static class App
 
         if (failures.Count > 0)
         {
-            Environment.ExitCode = 1;
+            ctx.ExitCode = 1;
             logger.LogError(
                 "{FailureCount} feature(s) failed: {Features}",
                 failures.Count,

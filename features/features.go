@@ -94,6 +94,7 @@ import (
 	update_validation_replay "github.com/temporalio/features/features/update/validation_replay"
 	update_worker_restart "github.com/temporalio/features/features/update/worker_restart"
 	worker_shutdown_poll_complete_on_shutdown "github.com/temporalio/features/features/worker_shutdown/poll_complete_on_shutdown"
+	workflow_cancellation_reason "github.com/temporalio/features/features/workflow_cancellation/reason"
 	harness "github.com/temporalio/features/harness/go/harness"
 )
 
@@ -193,5 +194,6 @@ func init() {
 		update_validation_replay.Feature,
 		update_worker_restart.Feature,
 		worker_shutdown_poll_complete_on_shutdown.Feature,
+		workflow_cancellation_reason.Feature,
 	)
 }

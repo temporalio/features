@@ -25,7 +25,7 @@ use Webmozart\Assert\Assert;
 #[Service(name: 'test-service')]
 class TestService
 {
-    #[AsyncOperation(name: 'block-forever', output: 'string')]
+    #[AsyncOperation(name: 'block-forever', resultType: 'string')]
     public function blockForever(string $name): WorkflowHandle
     {
         return WorkflowHandle::fromWorkflowMethod(

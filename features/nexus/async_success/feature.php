@@ -24,7 +24,7 @@ use Webmozart\Assert\Assert;
 #[Service(name: 'test-service')]
 class TestService
 {
-    #[AsyncOperation(name: 'say-hello-async', output: 'string')]
+    #[AsyncOperation(name: 'say-hello-async', resultType: 'string')]
     public function sayHelloAsync(string $name): WorkflowHandle
     {
         return WorkflowHandle::fromWorkflowMethod(

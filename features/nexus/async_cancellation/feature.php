@@ -12,9 +12,11 @@ use Temporal\Client\WorkflowClientInterface;
 use Temporal\Client\WorkflowOptions;
 use Temporal\Exception\Failure\CanceledFailure;
 use Temporal\Exception\Failure\NexusOperationFailure;
-use Temporal\Nexus\Attribute\AsyncOperation;
+use Temporal\Nexus\Attribute\Operation;
 use Temporal\Nexus\Attribute\Service;
-use Temporal\Nexus\WorkflowHandle;
+use Temporal\Nexus\Attribute\ServiceHandler;
+use Temporal\Nexus\Handler\OperationStartResult;
+use Temporal\Nexus\NexusClient;
 use Temporal\Workflow;
 use Temporal\Workflow\NexusOperationHandle;
 use Temporal\Workflow\NexusOperationOptions;
@@ -23,12 +25,18 @@ use Temporal\Workflow\WorkflowMethod;
 use Webmozart\Assert\Assert;
 
 #[Service(name: 'test-service')]
-class TestService
+interface TestService
 {
-    #[AsyncOperation(name: 'block-forever', resultType: 'string')]
-    public function blockForever(string $name): WorkflowHandle
+    #[Operation(name: 'block-forever')]
+    public function blockForever(string $name): string;
+}
+
+#[ServiceHandler(TestService::class)]
+class TestServiceHandler
+{
+    public function blockForever(NexusClient $client, string $name): OperationStartResult
     {
-        return WorkflowHandle::fromWorkflowMethod(
+        return $client->startWorkflow(
             BlockingWorkflow::class,
             WorkflowOptions::new()->withWorkflowId('async-cancellation-' . $name),
             $name,

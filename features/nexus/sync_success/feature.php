@@ -11,6 +11,7 @@ use Temporal\Client\WorkflowClientInterface;
 use Temporal\Client\WorkflowOptions;
 use Temporal\Nexus\Attribute\Operation;
 use Temporal\Nexus\Attribute\Service;
+use Temporal\Nexus\Attribute\ServiceHandler;
 use Temporal\Workflow;
 use Temporal\Workflow\NexusOperationOptions;
 use Temporal\Workflow\WorkflowInterface;
@@ -24,6 +25,7 @@ interface TestService
     public function sayHello(string $name): string;
 }
 
+#[ServiceHandler(TestService::class)]
 final class TestServiceImpl implements TestService
 {
     public function sayHello(string $name): string

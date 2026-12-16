@@ -13,6 +13,7 @@ use Temporal\Exception\Failure\ApplicationFailure;
 use Temporal\Exception\Failure\NexusOperationFailure;
 use Temporal\Nexus\Attribute\Operation;
 use Temporal\Nexus\Attribute\Service;
+use Temporal\Nexus\Attribute\ServiceHandler;
 use Temporal\Nexus\Exception\OperationException;
 use Temporal\Workflow;
 use Temporal\Workflow\NexusOperationOptions;
@@ -24,9 +25,15 @@ const ERROR_TYPE = 'TestFailure';
 const ERROR_MESSAGE = 'deliberate failure';
 
 #[Service(name: 'test-service')]
-class TestService
+interface TestService
 {
     #[Operation(name: 'fail')]
+    public function fail(string $name): string;
+}
+
+#[ServiceHandler(TestService::class)]
+class TestServiceHandler
+{
     public function fail(string $name): string
     {
         throw OperationException::failed(

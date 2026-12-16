@@ -10,7 +10,7 @@ use Harness\Input\Feature;
 use Harness\Runtime\State;
 use Temporal\Activity\ActivityInterface;
 use Temporal\DataConverter\PayloadConverterInterface;
-use Temporal\Nexus\Attribute\Service;
+use Temporal\Nexus\Attribute\ServiceHandler;
 use Temporal\Workflow\WorkflowInterface;
 
 final class RuntimeBuilder
@@ -31,7 +31,7 @@ final class RuntimeBuilder
                 ->addActivity($feature, $class->getName());
 
             # Register Nexus Service
-            if (self::isNexusService($class)) {
+            if ($class->getAttributes(ServiceHandler::class) !== []) {
                 $runtime->addNexusService($feature, $class->getName());
             }
 
@@ -47,25 +47,6 @@ final class RuntimeBuilder
         }
 
         return $runtime;
-    }
-
-    private static function isNexusService(\ReflectionClass $class): bool
-    {
-        if ($class->isAbstract()) {
-            return false;
-        }
-
-        if ($class->getAttributes(Service::class) !== []) {
-            return true;
-        }
-
-        foreach ($class->getInterfaces() as $interface) {
-            if ($interface->getAttributes(Service::class) !== []) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     public static function init(): void

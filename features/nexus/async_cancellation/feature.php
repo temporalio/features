@@ -62,7 +62,7 @@ class FeatureWorkflow
     #[WorkflowMethod('Workflow')]
     public function run(string $endpoint)
     {
-        $stub = Workflow::newUntypedNexusOperationStub(
+        $stub = Workflow::newUntypedNexusServiceStub(
             NexusOperationOptions::new()
                 ->withEndpoint($endpoint)
                 ->withService('test-service')

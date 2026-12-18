@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"go.temporal.io/sdk/activity"
@@ -31,10 +32,15 @@ func Execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error)
 		return nil, err
 	}
 
-	// Wait for activity task to be scheduled
-	_, err = r.WaitForActivityTaskScheduled(ctx, run, 5*time.Second)
-	if err != nil {
-		return nil, err
+	// Stop the worker only after it is running all three activities.
+	// Otherwise the restarted worker can pick them up and they wait out their timeout.
+	timeout := time.After(10 * time.Second)
+	for _, started := range []*startedSignal{cancelSuccessStarted, cancelFailureStarted, cancelIgnoreStarted} {
+		select {
+		case <-started.ch:
+		case <-timeout:
+			return nil, fmt.Errorf("activities did not all start on the original worker")
+		}
 	}
 
 	r.StopWorker()
@@ -54,7 +60,8 @@ func Workflow(ctx workflow.Context) (string, error) {
 		},
 	})
 	ignoreCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		ScheduleToCloseTimeout: 300 * time.Millisecond,
+		// Long enough for a slow pickup, shorter than CancelIgnore's 15s sleep.
+		ScheduleToCloseTimeout: 10 * time.Second,
 		RetryPolicy: &temporal.RetryPolicy{
 			MaximumAttempts: 1,
 		},
@@ -84,19 +91,42 @@ func Workflow(ctx workflow.Context) (string, error) {
 
 var activities = &Activities{}
 
+var (
+	cancelSuccessStarted = newStartedSignal()
+	cancelFailureStarted = newStartedSignal()
+	cancelIgnoreStarted  = newStartedSignal()
+)
+
+// startedSignal closes ch the first time an activity starts.
+type startedSignal struct {
+	once sync.Once
+	ch   chan struct{}
+}
+
+func newStartedSignal() *startedSignal {
+	return &startedSignal{ch: make(chan struct{})}
+}
+
+func (s *startedSignal) mark() {
+	s.once.Do(func() { close(s.ch) })
+}
+
 type Activities struct{}
 
 func (a *Activities) CancelSuccess(ctx context.Context) error {
+	cancelSuccessStarted.mark()
 	<-activity.GetWorkerStopChannel(ctx)
 	return nil
 }
 
 func (a *Activities) CancelFailure(ctx context.Context) error {
+	cancelFailureStarted.mark()
 	<-activity.GetWorkerStopChannel(ctx)
 	return fmt.Errorf("worker is shutting down")
 }
 
 func (a *Activities) CancelIgnore(ctx context.Context) error {
+	cancelIgnoreStarted.mark()
 	time.Sleep(15 * time.Second)
 	return nil
 }

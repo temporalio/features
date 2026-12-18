@@ -80,6 +80,8 @@ import (
 	serialization_context_failure "github.com/temporalio/features/features/serialization_context/failure"
 	serialization_context_local_activity_payloads "github.com/temporalio/features/features/serialization_context/local_activity_payloads"
 	serialization_context_workflow_payloads "github.com/temporalio/features/features/serialization_context/workflow_payloads"
+	side_effect_callback_failure "github.com/temporalio/features/features/side_effect/callback_failure"
+	side_effect_callback_failure_caught "github.com/temporalio/features/features/side_effect/callback_failure_caught"
 	signal_external "github.com/temporalio/features/features/signal/external"
 	system_nexus_signal_with_start "github.com/temporalio/features/features/system_nexus/signal_with_start"
 	telemetry_metrics "github.com/temporalio/features/features/telemetry/metrics"
@@ -180,6 +182,8 @@ func init() {
 		serialization_context_failure.Feature,
 		serialization_context_local_activity_payloads.Feature,
 		serialization_context_workflow_payloads.Feature,
+		side_effect_callback_failure.Feature,
+		side_effect_callback_failure_caught.Feature,
 		signal_external.Feature,
 		system_nexus_signal_with_start.Feature,
 		telemetry_metrics.Feature,

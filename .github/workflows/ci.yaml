@@ -351,7 +351,7 @@ jobs:
     uses: ./.github/workflows/php.yaml
     with:
       version: ${{ needs.build-go.outputs.php_latest }}
-      version-is-repo-ref: false
+      version-is-repo-ref: true
       features-repo-ref: ${{ github.head_ref }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 

@@ -36,7 +36,7 @@ ARG REPO_DIR_OR_PLACEHOLDER
 COPY ./${REPO_DIR_OR_PLACEHOLDER} ./${REPO_DIR_OR_PLACEHOLDER}
 
 # Prepare the feature for running. We need to use in-project venv so it is copied into smaller img.
-RUN CGO_ENABLED=0 ./temporal-features prepare --lang php --dir prepared --version "$SDK_VERSION"
+RUN CGO_ENABLED=0 ./temporal-features prepare --lang php --dir prepared --version ""
 
 # Copy the CLI and prepared feature to a smaller container for running
 FROM spiralscout/php-grpc:8.2

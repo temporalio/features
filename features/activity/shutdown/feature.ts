@@ -1,20 +1,19 @@
 import * as assert from 'assert';
-import { Feature } from '@temporalio/harness';
+import { Feature, retry } from '@temporalio/harness';
+import { Context } from '@temporalio/activity';
 import * as wf from '@temporalio/workflow';
-import { ApplicationFailure, TimeoutFailure, TimeoutType } from '@temporalio/common';
+import { ApplicationFailure, CancelledFailure, TimeoutFailure, TimeoutType } from '@temporalio/common';
 
-// Promise and helper used for activities to detect worker shutdown
-let shutdownRequested = false;
-let notifyShutdown: () => void;
-const shutdownPromise = new Promise<void>((resolve) => {
-  notifyShutdown = () => {
-    shutdownRequested = true;
-    resolve();
-  };
-});
+const startedActivities = new Set<string>();
 
-function waitForShutdown(): Promise<void> {
-  return shutdownRequested ? Promise.resolve() : shutdownPromise;
+async function waitForShutdown(): Promise<void> {
+  const ctx = Context.current();
+  startedActivities.add(ctx.info.activityType);
+  try {
+    await ctx.cancelled;
+  } catch (err) {
+    if (!(err instanceof CancelledFailure) || err.message !== 'WORKER_SHUTDOWN') throw err;
+  }
 }
 
 const activitiesImpl = {
@@ -26,6 +25,7 @@ const activitiesImpl = {
     throw new Error('worker is shutting down');
   },
   async cancelIgnore(): Promise<void> {
+    startedActivities.add(Context.current().info.activityType);
     // Use a plain setTimeout that doesn't respond to activity cancellation,
     // so the worker must abandon this activity on shutdown.
     await new Promise((resolve) => setTimeout(resolve, 15000));
@@ -38,44 +38,35 @@ const gracefulActivities = wf.proxyActivities<typeof activitiesImpl>({
 });
 
 const ignoringActivities = wf.proxyActivities<typeof activitiesImpl>({
-  scheduleToCloseTimeout: '300ms',
+  // Long enough for a slow pickup, shorter than cancelIgnore's 15s sleep.
+  scheduleToCloseTimeout: '10s',
   retry: { maximumAttempts: 1 },
 });
 
 export async function workflow(): Promise<string> {
-  const fut = gracefulActivities.cancelSuccess();
-  const fut1 = gracefulActivities.cancelFailure();
-  const fut2 = ignoringActivities.cancelIgnore();
-  // Register rejection handlers eagerly in case harness is slow seeing first activity scheduled event
-  void fut1.catch(() => {});
-  void fut2.catch(() => {});
+  const [success, failure, ignore] = await Promise.allSettled([
+    gracefulActivities.cancelSuccess(),
+    gracefulActivities.cancelFailure(),
+    ignoringActivities.cancelIgnore(),
+  ]);
+  if (success.status === 'rejected') throw success.reason;
 
-  await fut;
-
-  try {
-    await fut1;
-  } catch (e) {
-    if (
-      !(e instanceof wf.ActivityFailure) ||
-      !(e.cause instanceof ApplicationFailure) ||
-      !e.cause.message?.includes('worker is shutting down')
-    ) {
-      const error = e instanceof Error ? e : new Error(`${e}`);
-      throw new ApplicationFailure('Unexpected error for cancelFailure', null, true, undefined, error);
-    }
+  if (failure.status === 'fulfilled') throw ApplicationFailure.nonRetryable('cancelFailure unexpectedly succeeded');
+  if (
+    !(failure.reason instanceof wf.ActivityFailure) ||
+    !(failure.reason.cause instanceof ApplicationFailure) ||
+    !failure.reason.cause.message.includes('worker is shutting down')
+  ) {
+    throw failure.reason;
   }
 
-  try {
-    await fut2;
-  } catch (e) {
-    if (
-      !(e instanceof wf.ActivityFailure) ||
-      !(e.cause instanceof TimeoutFailure) ||
-      e.cause.timeoutType !== TimeoutType.SCHEDULE_TO_CLOSE
-    ) {
-      const error = e instanceof Error ? e : new Error(`${e}`);
-      throw new ApplicationFailure('Unexpected error for cancelIgnore', null, true, undefined, error);
-    }
+  if (ignore.status === 'fulfilled') throw ApplicationFailure.nonRetryable('cancelIgnore unexpectedly succeeded');
+  if (
+    !(ignore.reason instanceof wf.ActivityFailure) ||
+    !(ignore.reason.cause instanceof TimeoutFailure) ||
+    ignore.reason.cause.timeoutType !== TimeoutType.SCHEDULE_TO_CLOSE
+  ) {
+    throw ignore.reason;
   }
 
   return 'done';
@@ -86,19 +77,12 @@ export const feature = new Feature({
   activities: activitiesImpl,
   workerOptions: { shutdownGraceTime: '1s' },
   alternateRun: async (runner) => {
+    startedActivities.clear();
     const handle = await runner.executeSingleParameterlessWorkflow();
-
-    // Wait for activity task to be scheduled
-    await (
-      await import('@temporalio/harness')
-    ).waitForEvent(
-      () => runner.getHistoryEvents(handle),
-      (event) => !!event.activityTaskScheduledEventAttributes,
-      5000, // 5 second timeout
-      100, // 100ms poll interval
+    assert.ok(
+      await retry(async () => startedActivities.size === 3, 200, 50),
+      'Activities did not all start before shutdown',
     );
-
-    notifyShutdown();
 
     runner.worker.shutdown();
     await runner.workerRunPromise;

@@ -14,9 +14,11 @@ using Xunit;
 
 class Feature : IFeature
 {
+    private readonly MyActivities activities = new();
+
     public void ConfigureWorker(Runner runner, TemporalWorkerOptions options)
     {
-        options.AddWorkflow<MyWorkflow>().AddAllActivities(new MyActivities());
+        options.AddWorkflow<MyWorkflow>().AddAllActivities(activities);
         options.GracefulShutdownTimeout = TimeSpan.FromSeconds(1);
     }
 
@@ -24,9 +26,14 @@ class Feature : IFeature
     {
         var handle = await runner.StartSingleParameterlessWorkflowAsync();
         
-        // Wait for activity task to be scheduled
-        await runner.WaitForActivityTaskScheduledAsync(handle, TimeSpan.FromSeconds(5));
-        
+        // Stop the worker only after it is running all three activities.
+        // Otherwise the restarted worker can pick them up and they wait out their timeout.
+        await Task.WhenAll(
+            activities.CancelSuccessStarted.Task,
+            activities.CancelFailureStarted.Task,
+            activities.CancelIgnoreStarted.Task).
+            WaitAsync(TimeSpan.FromSeconds(5));
+
         await runner.StopWorker();
         runner.StartWorker();
         return handle;
@@ -45,7 +52,8 @@ class Feature : IFeature
             };
             var ignoreOptions = new ActivityOptions
             {
-                ScheduleToCloseTimeout = TimeSpan.FromMilliseconds(300),
+                // Long enough for a slow pickup, shorter than CancelIgnore's 15s sleep.
+                ScheduleToCloseTimeout = TimeSpan.FromSeconds(10),
                 RetryPolicy = new() { MaximumAttempts = 1 },
             };
 
@@ -68,9 +76,19 @@ class Feature : IFeature
 
     class MyActivities
     {
+        public TaskCompletionSource CancelSuccessStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource CancelFailureStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource CancelIgnoreStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         [Activity]
         public async Task CancelSuccess()
         {
+            CancelSuccessStarted.TrySetResult();
             try
             {
                 await Task.Delay(Timeout.Infinite, ActivityExecutionContext.Current.WorkerShutdownToken);
@@ -83,6 +101,7 @@ class Feature : IFeature
         [Activity]
         public async Task CancelFailure()
         {
+            CancelFailureStarted.TrySetResult();
             try
             {
                 await Task.Delay(Timeout.Infinite, ActivityExecutionContext.Current.WorkerShutdownToken);
@@ -96,6 +115,7 @@ class Feature : IFeature
         [Activity]
         public async Task CancelIgnore()
         {
+            CancelIgnoreStarted.TrySetResult();
             await Task.Delay(TimeSpan.FromSeconds(15));
         }
     }

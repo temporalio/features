@@ -41,7 +41,7 @@ RUN CGO_ENABLED=0 ./temporal-features prepare --lang php --dir prepared --versio
 # Copy the CLI and prepared feature to a smaller container for running
 FROM spiralscout/php-grpc:8.2
 
-RUN pecl install -f protobuf
+RUN pecl install -f protobuf-5.36.2
 
 COPY --from=build /app/dockerfiles/dynamicconfig /app/dockerfiles/dynamicconfig
 COPY --from=build /app/temporal-features /app/temporal-features

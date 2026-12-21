@@ -1,11 +1,11 @@
 # Build in a full featured container
-FROM mcr.microsoft.com/dotnet/sdk:8.0-jammy as build
+FROM mcr.microsoft.com/dotnet/sdk:10.0-noble as build
 
 # Install protobuf compiler and build tools
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive \
     apt-get install --no-install-recommends --assume-yes \
-      protobuf-compiler=3.12.4* libprotobuf-dev=3.12.4* build-essential=12.*
+      protobuf-compiler=3.21.12* libprotobuf-dev=3.21.12* build-essential=12.*
 
 # Get go compiler
 COPY --from=golang:1.26.0-bookworm /usr/local/go /usr/local/go
@@ -42,7 +42,7 @@ COPY ./${REPO_DIR_OR_PLACEHOLDER} ./${REPO_DIR_OR_PLACEHOLDER}
 RUN CGO_ENABLED=0 ./temporal-features prepare --lang cs --dir prepared --version "$SDK_VERSION"
 
 # Copy the CLI and prepared feature to a distroless "run" container
-FROM mcr.microsoft.com/dotnet/sdk:8.0-jammy
+FROM mcr.microsoft.com/dotnet/sdk:10.0-noble
 
 COPY --from=build /app/temporal-features /app/temporal-features
 COPY --from=build /app/dockerfiles/dynamicconfig /app/dockerfiles/dynamicconfig

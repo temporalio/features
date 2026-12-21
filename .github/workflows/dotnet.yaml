@@ -87,7 +87,13 @@ jobs:
 
       - uses: actions/setup-dotnet@c2fa09f4bde5ebb9d1777cf28262a3eb3db3ced7 # v5
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: features/global.json
+
+      # The .NET SDK repo pins its own SDK, which may differ from the one this repo pins
+      - uses: actions/setup-dotnet@c2fa09f4bde5ebb9d1777cf28262a3eb3db3ced7 # v5
+        if: ${{ inputs.version-is-repo-ref }}
+        with:
+          global-json-file: sdk-dotnet/global.json
 
       - name: Install protoc
         if: ${{ inputs.version-is-repo-ref }}

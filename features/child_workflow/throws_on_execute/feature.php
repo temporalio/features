@@ -22,7 +22,7 @@ class MainWorkflow
     #[WorkflowMethod('MainWorkflow')]
     public function run()
     {
-        return yield Workflow::newChildWorkflowStub(
+        return Workflow::newChildWorkflowStub(
             ChildWorkflow::class,
             // TODO: remove after https://github.com/temporalio/sdk-php/issues/451 is fixed
             Workflow\ChildWorkflowOptions::new()->withTaskQueue(Workflow::getInfo()->taskQueue),

@@ -58,7 +58,7 @@ class FeatureWorkflow
     public function run()
     {
         try {
-            yield Workflow::executeActivity(
+            Workflow::executeActivity(
                 'SerializationContext_Failure.fail',
                 [],
                 ActivityOptions::new()

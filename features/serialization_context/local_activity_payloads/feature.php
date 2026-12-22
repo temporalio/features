@@ -48,7 +48,7 @@ class FeatureWorkflow
     #[WorkflowMethod('SerializationContext_LocalActivityPayloads')]
     public function run(SignedValue $input)
     {
-        return yield Workflow::executeActivity(
+        return Workflow::executeActivity(
             ACTIVITY_NAME,
             [$input],
             LocalActivityOptions::new()->withStartToCloseTimeout(10),

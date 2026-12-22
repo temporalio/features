@@ -28,7 +28,7 @@ class FeatureWorkflow
     #[WorkflowMethod('Workflow')]
     public function run()
     {
-        yield Workflow::await(fn(): bool => $this->done);
+        Workflow::await(fn(): bool => $this->done);
 
         return 'Hello, World!';
     }
@@ -36,7 +36,7 @@ class FeatureWorkflow
     #[Workflow\UpdateMethod('do_activities')]
     public function doActivities()
     {
-        yield Workflow::executeActivity(
+        Workflow::executeActivity(
             'blocks',
             options: ActivityOptions::new()->withStartToCloseTimeout(10)
         );

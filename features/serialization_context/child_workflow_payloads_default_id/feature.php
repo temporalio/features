@@ -51,7 +51,7 @@ class FeatureWorkflow
             Workflow\ChildWorkflowOptions::new()->withWorkflowRunTimeout('1 minute'),
         );
 
-        return yield $child->execute([$input], SignedValue::class);
+        return $child->execute([$input], SignedValue::class);
     }
 }
 

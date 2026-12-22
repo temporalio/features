@@ -24,7 +24,7 @@ class FeatureWorkflow
     public function run()
     {
         try {
-            yield Workflow::await(static fn(): bool => false);
+            Workflow::await(static fn(): bool => false);
         } catch (CanceledFailure $e) {
             return $e->getOriginalMessage();
         }

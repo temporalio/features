@@ -30,7 +30,7 @@ class FeatureWorkflow
     #[WorkflowMethod('Workflow')]
     public function run()
     {
-        yield Workflow::newActivityStub(
+        Workflow::newActivityStub(
             EmptyActivity::class,
             ActivityOptions::new()->withStartToCloseTimeout(10),
         )->failActivity(null);

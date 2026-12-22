@@ -18,7 +18,7 @@ class MainWorkflow
     #[WorkflowMethod('MainWorkflow')]
     public function run()
     {
-        return yield Workflow::newChildWorkflowStub(ChildWorkflow::class)->run('Test');
+        return Workflow::newChildWorkflowStub(ChildWorkflow::class)->run('Test');
     }
 }
 

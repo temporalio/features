@@ -24,8 +24,8 @@ class FeatureWorkflow
     #[WorkflowMethod('Workflow')]
     public function run()
     {
-        yield Workflow::await(fn(): bool => $this->counter >= 2);
-        yield Workflow::await(fn(): bool => Workflow::allHandlersFinished());
+        Workflow::await(fn(): bool => $this->counter >= 2);
+        Workflow::await(fn(): bool => Workflow::allHandlersFinished());
         return $this->counter;
     }
 
@@ -40,7 +40,7 @@ class FeatureWorkflow
     {
         ++$this->counter;
         # Verify that dedupe works pre-update-completion
-        yield Workflow::await(fn(): bool => !$this->blocked);
+        Workflow::await(fn(): bool => !$this->blocked);
         $this->blocked = true;
         return $this->counter;
     }

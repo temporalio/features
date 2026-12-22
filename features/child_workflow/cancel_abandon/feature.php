@@ -10,7 +10,6 @@ use Temporal\Client\WorkflowClientInterface;
 use Temporal\Client\WorkflowStubInterface;
 use Temporal\Exception\Failure\CanceledFailure;
 use Temporal\Exception\Failure\ChildWorkflowFailure;
-use Temporal\Promise;
 use Temporal\Workflow;
 use Temporal\Workflow\CancellationScopeInterface;
 use Temporal\Workflow\WorkflowInterface;
@@ -21,6 +20,7 @@ use Webmozart\Assert\Assert;
 class InnerScopeCancelWorkflow
 {
     private CancellationScopeInterface $scope;
+    private CancellationScopeInterface $timer;
 
     #[WorkflowMethod('Harness_ChildWorkflow_CancelAbandon_InnerScopeCancel')]
     public function run(string $input)
@@ -33,13 +33,15 @@ class InnerScopeCancelWorkflow
                     ->withWorkflowRunTimeout('20 seconds')
                     ->withParentClosePolicy(Workflow\ParentClosePolicy::Abandon),
             );
-            yield $stub->start($input);
+            $stub->start($input);
 
-            return yield $stub->getResult('string');
+            return $stub->getResult('string');
         });
 
+        $this->timer = Workflow::async(static fn() => Workflow::timer(5));
+
         try {
-            yield Promise::race([Workflow::timer(5) ,$this->scope]);
+            Workflow::race([$this->timer, $this->scope]);
             return 'timer';
         } catch (CanceledFailure) {
             return 'cancelled';
@@ -49,11 +51,11 @@ class InnerScopeCancelWorkflow
                 ? 'child-cancelled'
                 : throw $failure;
         } finally {
-            yield Workflow::asyncDetached(function () {
+            Workflow::asyncDetached(function () {
                 # We shouldn't complete the Workflow immediately:
                 # all the commands from the tick must be sent for testing purposes.
-                yield Workflow::timer(1);
-            });
+                Workflow::timer(1);
+            })->await();
         }
     }
 
@@ -61,6 +63,7 @@ class InnerScopeCancelWorkflow
     public function close(): void
     {
         $this->scope->cancel();
+        $this->timer->cancel();
     }
 }
 
@@ -78,10 +81,10 @@ class MainScopeWorkflow
                 ->withParentClosePolicy(Workflow\ParentClosePolicy::Abandon),
         );
 
-        yield $stub->start($input);
+        $stub->start($input);
 
         try {
-            yield Promise::race([$stub->getResult(), Workflow::timer(5)]);
+            Workflow::race([$stub->getResultAsync(), Workflow::async(static fn() => Workflow::timer(5))]);
             return 'timer';
         } catch (CanceledFailure) {
             return 'cancelled';
@@ -91,11 +94,11 @@ class MainScopeWorkflow
                 ? 'cancelled'
                 : throw $failure;
         } finally {
-            yield Workflow::asyncDetached(function () {
+            Workflow::asyncDetached(function () {
                 # We shouldn't complete the Workflow immediately:
                 # all the commands from the tick must be sent for testing purposes.
-                yield Workflow::timer(1);
-            });
+                Workflow::timer(1);
+            })->await();
         }
     }
 }
@@ -108,7 +111,7 @@ class ChildWorkflow
     #[WorkflowMethod('Harness_ChildWorkflow_CancelAbandon_Child')]
     public function run(string $input)
     {
-        yield Workflow::await(fn(): bool => $this->exit);
+        Workflow::await(fn(): bool => $this->exit);
         return $input;
     }
 

@@ -21,7 +21,7 @@ class FeatureWorkflow
     #[WorkflowMethod('Workflow')]
     public function run()
     {
-        yield Workflow::await(fn(): bool => $this->state !== '');
+        Workflow::await(fn(): bool => $this->state !== '');
         return $this->state;
     }
 

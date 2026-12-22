@@ -57,7 +57,7 @@ class FeatureWorkflow
     #[WorkflowMethod('SerializationContext_ActivityPayloads')]
     public function run(SignedValue $input)
     {
-        return yield Workflow::executeActivity(
+        return Workflow::executeActivity(
             'SerializationContext_ActivityPayloads.run',
             [$input],
             ActivityOptions::new()

@@ -28,7 +28,7 @@ class FeatureWorkflow
     #[WorkflowMethod('Workflow')]
     public function run()
     {
-        yield Workflow::await(fn(): bool => $this->done);
+        Workflow::await(fn(): bool => $this->done);
         return 'Hello, World!';
     }
 
@@ -48,7 +48,7 @@ class FeatureWorkflow
     public function myUpdate(bool $block)
     {
         if ($block) {
-            yield Workflow::await(fn(): bool => !$this->blocked);
+            Workflow::await(fn(): bool => !$this->blocked);
             $this->blocked = true;
             return 123;
         }

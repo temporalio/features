@@ -26,7 +26,7 @@ class FeatureWorkflow
         // Non-deterministic hack
         $replay = Workflow::isReplaying();
 
-        yield Workflow::await(fn(): bool => $this->values !== []);
+        Workflow::await(fn(): bool => $this->values !== []);
 
         // Add some blocking lag 300ms
         \usleep(300_000);

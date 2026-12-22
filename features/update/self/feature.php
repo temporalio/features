@@ -25,12 +25,12 @@ class FeatureWorkflow
     #[WorkflowMethod('Harness_Update_Self')]
     public function run()
     {
-        yield Workflow::executeActivity(
+        Workflow::executeActivity(
             'result',
             options: ActivityOptions::new()->withStartToCloseTimeout(2)
         );
 
-        yield Workflow::await(fn(): bool => $this->done);
+        Workflow::await(fn(): bool => $this->done);
 
         return 'Hello, world!';
     }

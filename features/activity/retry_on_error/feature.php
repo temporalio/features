@@ -27,7 +27,7 @@ class FeatureWorkflow
     public function run()
     {
         # Allow 4 retries with basically no backoff
-        yield Workflow::newActivityStub(
+        Workflow::newActivityStub(
             FeatureActivity::class,
             ActivityOptions::new()
                 ->withScheduleToCloseTimeout('1 minute')

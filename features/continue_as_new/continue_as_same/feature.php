@@ -27,7 +27,7 @@ class FeatureWorkflow
             return $input;
         }
 
-        return yield Workflow::continueAsNew(
+        return Workflow::continueAsNew(
             'Workflow',
             args: [$input],
         );

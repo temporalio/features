@@ -42,7 +42,7 @@ class Receiver
     #[WorkflowMethod('SerializationContext_ExternalSignal_Receiver')]
     public function run()
     {
-        yield Workflow::await(fn(): bool => $this->received !== null);
+        Workflow::await(fn(): bool => $this->received !== null);
 
         return new SignedValue($this->received);
     }
@@ -62,7 +62,7 @@ class FeatureWorkflow
     {
         $targetId = Workflow::getInfo()->taskQueue . RECEIVER_SUFFIX;
 
-        yield Workflow::newUntypedExternalWorkflowStub(new WorkflowExecution($targetId))
+        Workflow::newUntypedExternalWorkflowStub(new WorkflowExecution($targetId))
             ->signal('external', [new SignedValue(SIGNAL_DATA)]);
 
         return $targetId;

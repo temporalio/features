@@ -25,10 +25,10 @@ class FeatureWorkflow
                 // TODO: remove after https://github.com/temporalio/sdk-php/issues/451 is fixed
                 ->withTaskQueue(Workflow::getInfo()->taskQueue)
         );
-        $handle = $wf->run();
+        $handle = Workflow::async(fn() => $wf->run());
 
-        yield $wf->mySignal('child-wf-arg');
-        return yield $handle;
+        $wf->mySignal('child-wf-arg');
+        return $handle->await();
     }
 }
 
@@ -40,7 +40,7 @@ class ChildWorkflow
     #[WorkflowMethod('Child')]
     public function run()
     {
-        yield Workflow::await(fn(): bool => $this->value !== '');
+        Workflow::await(fn(): bool => $this->value !== '');
         return $this->value;
     }
 

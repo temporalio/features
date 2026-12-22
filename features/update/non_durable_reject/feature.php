@@ -22,7 +22,7 @@ class FeatureWorkflow
     #[WorkflowMethod('Workflow')]
     public function run()
     {
-        yield Workflow::await(fn(): bool => $this->counter === 5);
+        Workflow::await(fn(): bool => $this->counter === 5);
         return $this->counter;
     }
 

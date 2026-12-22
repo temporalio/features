@@ -35,7 +35,7 @@ class FeatureWorkflow
     public function run(SignedValue $remaining)
     {
         if ($remaining->value > 0) {
-            return yield Workflow::continueAsNew(
+            return Workflow::continueAsNew(
                 'SerializationContext_ContinueAsNew',
                 [new SignedValue($remaining->value - 1)],
             );

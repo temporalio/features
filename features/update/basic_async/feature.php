@@ -19,7 +19,7 @@ class FeatureWorkflow
     private string $state = '';
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): string
     {
         Workflow::await(fn(): bool => $this->state !== '');
         return $this->state;

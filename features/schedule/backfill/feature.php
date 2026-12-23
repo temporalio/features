@@ -26,7 +26,7 @@ use Webmozart\Assert\Assert;
 class FeatureWorkflow
 {
     #[WorkflowMethod('Workflow')]
-    public function run(string $arg)
+    public function run(string $arg): string
     {
         return $arg;
     }

@@ -23,9 +23,9 @@ class InnerScopeCancelWorkflow
     private CancellationScopeInterface $timer;
 
     #[WorkflowMethod('Harness_ChildWorkflow_CancelAbandon_InnerScopeCancel')]
-    public function run(string $input)
+    public function run(string $input): string
     {
-        $this->scope = Workflow::async(static function () use ($input) {
+        $this->scope = Workflow::async(static function () use ($input): string {
             /** @see ChildWorkflow */
             $stub = Workflow::newUntypedChildWorkflowStub(
                 'Harness_ChildWorkflow_CancelAbandon_Child',
@@ -51,7 +51,7 @@ class InnerScopeCancelWorkflow
                 ? 'child-cancelled'
                 : throw $failure;
         } finally {
-            Workflow::asyncDetached(function () {
+            Workflow::asyncDetached(function (): void {
                 # We shouldn't complete the Workflow immediately:
                 # all the commands from the tick must be sent for testing purposes.
                 Workflow::timer(1);
@@ -71,7 +71,7 @@ class InnerScopeCancelWorkflow
 class MainScopeWorkflow
 {
     #[WorkflowMethod('Harness_ChildWorkflow_CancelAbandon_MainScope')]
-    public function run(string $input)
+    public function run(string $input): string
     {
         /** @see ChildWorkflow */
         $stub = Workflow::newUntypedChildWorkflowStub(
@@ -94,7 +94,7 @@ class MainScopeWorkflow
                 ? 'cancelled'
                 : throw $failure;
         } finally {
-            Workflow::asyncDetached(function () {
+            Workflow::asyncDetached(function (): void {
                 # We shouldn't complete the Workflow immediately:
                 # all the commands from the tick must be sent for testing purposes.
                 Workflow::timer(1);
@@ -109,7 +109,7 @@ class ChildWorkflow
     private bool $exit = false;
 
     #[WorkflowMethod('Harness_ChildWorkflow_CancelAbandon_Child')]
-    public function run(string $input)
+    public function run(string $input): string
     {
         Workflow::await(fn(): bool => $this->exit);
         return $input;

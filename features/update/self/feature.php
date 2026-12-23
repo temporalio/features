@@ -23,7 +23,7 @@ class FeatureWorkflow
     private bool $done = false;
 
     #[WorkflowMethod('Harness_Update_Self')]
-    public function run()
+    public function run(): string
     {
         Workflow::executeActivity(
             'result',
@@ -36,7 +36,7 @@ class FeatureWorkflow
     }
 
     #[Workflow\UpdateMethod('my_update')]
-    public function myUpdate()
+    public function myUpdate(): void
     {
         $this->done = true;
     }

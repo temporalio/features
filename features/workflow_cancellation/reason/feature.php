@@ -21,7 +21,7 @@ const CANCEL_REASON = 'cancelled by the client';
 class FeatureWorkflow
 {
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): string
     {
         try {
             Workflow::await(static fn(): bool => false);

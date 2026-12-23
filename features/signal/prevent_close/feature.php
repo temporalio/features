@@ -21,7 +21,7 @@ class FeatureWorkflow
     private array $values = [];
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): array
     {
         // Non-deterministic hack
         $replay = Workflow::isReplaying();
@@ -35,7 +35,7 @@ class FeatureWorkflow
     }
 
     #[SignalMethod('add')]
-    public function add(int $arg)
+    public function add(int $arg): void
     {
         $this->values[] = $arg;
     }

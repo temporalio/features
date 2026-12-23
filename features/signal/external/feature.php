@@ -21,14 +21,14 @@ class FeatureWorkflow
     private ?string $result = null;
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): string
     {
         Workflow::await(fn(): bool => $this->result !== null);
         return $this->result;
     }
 
     #[SignalMethod('my_signal')]
-    public function mySignal(string $arg)
+    public function mySignal(string $arg): void
     {
         $this->result = $arg;
     }

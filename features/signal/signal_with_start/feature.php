@@ -22,7 +22,7 @@ class FeatureWorkflow
     private int $value = 0;
 
     #[WorkflowMethod('Workflow')]
-    public function run(int $arg = 0)
+    public function run(int $arg = 0): int
     {
         $this->value += $arg;
 

@@ -24,7 +24,7 @@ use Webmozart\Assert\Assert;
 class FeatureWorkflow
 {
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): void
     {
         # Allow 4 retries with basically no backoff
         Workflow::newActivityStub(

@@ -26,7 +26,7 @@ class FeatureWorkflow
     private bool $done = false;
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): string
     {
         Workflow::await(fn(): bool => $this->done);
 
@@ -34,7 +34,7 @@ class FeatureWorkflow
     }
 
     #[Workflow\UpdateMethod('do_activities')]
-    public function doActivities()
+    public function doActivities(): void
     {
         Workflow::executeActivity(
             'blocks',

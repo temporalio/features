@@ -26,26 +26,26 @@ class FeatureWorkflow
     private bool $blocked = true;
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): string
     {
         Workflow::await(fn(): bool => $this->done);
         return 'Hello, World!';
     }
 
     #[Workflow\SignalMethod('finish')]
-    public function finish()
+    public function finish(): void
     {
         $this->done = true;
     }
 
     #[Workflow\SignalMethod('unblock')]
-    public function unblock()
+    public function unblock(): void
     {
         $this->blocked = false;
     }
 
     #[Workflow\UpdateMethod('my_update')]
-    public function myUpdate(bool $block)
+    public function myUpdate(bool $block): int
     {
         if ($block) {
             Workflow::await(fn(): bool => !$this->blocked);

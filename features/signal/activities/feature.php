@@ -25,14 +25,14 @@ class FeatureWorkflow
     private int $total = 0;
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): int
     {
         Workflow::await(fn(): bool => $this->total > 0);
         return $this->total;
     }
 
     #[SignalMethod('mySignal')]
-    public function mySignal()
+    public function mySignal(): void
     {
         $promises = [];
         for ($i = 0; $i < ACTIVITY_COUNT; ++$i) {

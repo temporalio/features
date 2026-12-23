@@ -40,7 +40,7 @@ class Receiver
     private ?string $received = null;
 
     #[WorkflowMethod('SerializationContext_ExternalSignal_Receiver')]
-    public function run()
+    public function run(): SignedValue
     {
         Workflow::await(fn(): bool => $this->received !== null);
 
@@ -58,7 +58,7 @@ class Receiver
 class FeatureWorkflow
 {
     #[WorkflowMethod('SerializationContext_ExternalSignal')]
-    public function run()
+    public function run(): string
     {
         $targetId = Workflow::getInfo()->taskQueue . RECEIVER_SUFFIX;
 

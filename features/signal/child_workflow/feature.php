@@ -17,7 +17,7 @@ use Webmozart\Assert\Assert;
 class FeatureWorkflow
 {
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): string
     {
         $wf = Workflow::newChildWorkflowStub(
             ChildWorkflow::class,
@@ -38,14 +38,14 @@ class ChildWorkflow
     private string $value = '';
 
     #[WorkflowMethod('Child')]
-    public function run()
+    public function run(): string
     {
         Workflow::await(fn(): bool => $this->value !== '');
         return $this->value;
     }
 
     #[SignalMethod('my_signal')]
-    public function mySignal(string $arg)
+    public function mySignal(string $arg): void
     {
         $this->value = $arg;
     }

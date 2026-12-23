@@ -26,7 +26,7 @@ class FeatureWorkflow
     private string $result = '';
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): string
     {
         # Start workflow
         $activity = Workflow::newActivityStub(
@@ -58,7 +58,7 @@ class FeatureWorkflow
     }
 
     #[Workflow\SignalMethod('activity_result')]
-    public function activityResult(string $result)
+    public function activityResult(string $result): void
     {
         $this->result = $result;
     }
@@ -72,7 +72,7 @@ class FeatureActivity
     ) {}
 
     #[ActivityMethod('cancellable_activity')]
-    public function cancellableActivity()
+    public function cancellableActivity(): void
     {
         # Heartbeat every second for a minute
         $result = 'timeout';

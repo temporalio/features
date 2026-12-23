@@ -21,7 +21,7 @@ class FeatureWorkflow
     private static int $validations = 0;
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): int
     {
         Workflow::await(fn(): bool => $this->done);
 

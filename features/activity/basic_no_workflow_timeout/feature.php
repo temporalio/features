@@ -19,7 +19,7 @@ use Webmozart\Assert\Assert;
 class FeatureWorkflow
 {
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): string
     {
         Workflow::newActivityStub(
             FeatureActivity::class,

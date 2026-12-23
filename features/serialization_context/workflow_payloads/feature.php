@@ -39,7 +39,7 @@ class FeatureWorkflow
     private ?string $signaled = null;
 
     #[WorkflowMethod('SerializationContext_WorkflowPayloads')]
-    public function run(SignedValue $input)
+    public function run(SignedValue $input): SignedValue
     {
         $this->input = (string) $input->value;
         Workflow::await(fn(): bool => $this->signaled !== null);

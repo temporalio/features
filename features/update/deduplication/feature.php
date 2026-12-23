@@ -22,7 +22,7 @@ class FeatureWorkflow
     private bool $blocked = true;
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): int
     {
         Workflow::await(fn(): bool => $this->counter >= 2);
         Workflow::await(fn(): bool => Workflow::allHandlersFinished());
@@ -30,13 +30,13 @@ class FeatureWorkflow
     }
 
     #[Workflow\SignalMethod('unblock')]
-    public function unblock()
+    public function unblock(): void
     {
         $this->blocked = false;
     }
 
     #[Workflow\UpdateMethod('my_update')]
-    public function myUpdate()
+    public function myUpdate(): int
     {
         ++$this->counter;
         # Verify that dedupe works pre-update-completion

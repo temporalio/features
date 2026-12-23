@@ -55,7 +55,7 @@ class FeatureActivity
 class FeatureWorkflow
 {
     #[WorkflowMethod('SerializationContext_Failure')]
-    public function run()
+    public function run(): void
     {
         try {
             Workflow::executeActivity(

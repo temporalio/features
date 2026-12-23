@@ -16,7 +16,7 @@ use Webmozart\Assert\Assert;
 class MainWorkflow
 {
     #[WorkflowMethod('MainWorkflow')]
-    public function run()
+    public function run(): string
     {
         return Workflow::newChildWorkflowStub(ChildWorkflow::class)->run('Test');
     }
@@ -26,7 +26,7 @@ class MainWorkflow
 class ChildWorkflow
 {
     #[WorkflowMethod('ChildWorkflow')]
-    public function run(string $input)
+    public function run(string $input): string
     {
         return $input;
     }

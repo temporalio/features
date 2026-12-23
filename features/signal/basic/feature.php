@@ -19,14 +19,14 @@ class FeatureWorkflow
     private string $value = '';
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): string
     {
         Workflow::await(fn(): bool => $this->value !== '');
         return $this->value;
     }
 
     #[SignalMethod('my_signal')]
-    public function mySignal(string $arg)
+    public function mySignal(string $arg): void
     {
         $this->value = $arg;
     }

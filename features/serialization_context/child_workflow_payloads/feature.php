@@ -36,7 +36,7 @@ const CHILD_RESULT_TAG = '|child';
 class ChildWorkflow
 {
     #[WorkflowMethod('SerializationContext_ChildWorkflowPayloads_Child')]
-    public function run(SignedValue $input)
+    public function run(SignedValue $input): SignedValue
     {
         return new SignedValue($input->value . CHILD_RESULT_TAG);
     }
@@ -46,7 +46,7 @@ class ChildWorkflow
 class FeatureWorkflow
 {
     #[WorkflowMethod('SerializationContext_ChildWorkflowPayloads')]
-    public function run(SignedValue $input)
+    public function run(SignedValue $input): SignedValue
     {
         $child = Workflow::newUntypedChildWorkflowStub(
             'SerializationContext_ChildWorkflowPayloads_Child',

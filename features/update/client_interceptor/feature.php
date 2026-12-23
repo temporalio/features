@@ -26,7 +26,7 @@ class FeatureWorkflow
     private bool $done = false;
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): string
     {
         Workflow::await(fn(): bool => $this->done);
         return 'Hello, World!';

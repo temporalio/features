@@ -21,7 +21,7 @@ use Webmozart\Assert\Assert;
 class FeatureWorkflow
 {
     #[WorkflowMethod('Workflow')]
-    public function run(string $input)
+    public function run(string $input): string
     {
         if (!empty(Workflow::getInfo()->continuedExecutionRunId)) {
             return $input;

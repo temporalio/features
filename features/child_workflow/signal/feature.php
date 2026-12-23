@@ -20,7 +20,7 @@ use Webmozart\Assert\Assert;
 class MainWorkflow
 {
     #[WorkflowMethod('MainWorkflow')]
-    public function run()
+    public function run(): string
     {
         $workflow = Workflow::newChildWorkflowStub(
             ChildWorkflow::class,
@@ -42,7 +42,7 @@ class ChildWorkflow
     private ?string $message = null;
 
     #[WorkflowMethod('ChildWorkflow')]
-    public function run()
+    public function run(): string
     {
         Workflow::await(fn(): bool => $this->message !== null);
         return $this->message;

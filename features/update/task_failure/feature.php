@@ -23,9 +23,9 @@ class FeatureWorkflow
     private static int $fails = 0;
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): int
     {
-        yield Workflow::await(fn(): bool => $this->done);
+        Workflow::await(fn(): bool => $this->done);
 
         return static::$fails;
     }

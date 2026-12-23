@@ -17,7 +17,7 @@ use Webmozart\Assert\Assert;
 class FeatureWorkflow
 {
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): string
     {
         $wf = Workflow::newChildWorkflowStub(
             ChildWorkflow::class,
@@ -25,10 +25,10 @@ class FeatureWorkflow
                 // TODO: remove after https://github.com/temporalio/sdk-php/issues/451 is fixed
                 ->withTaskQueue(Workflow::getInfo()->taskQueue)
         );
-        $handle = $wf->run();
+        $handle = Workflow::async(fn() => $wf->run());
 
-        yield $wf->mySignal('child-wf-arg');
-        return yield $handle;
+        $wf->mySignal('child-wf-arg');
+        return $handle->await();
     }
 }
 
@@ -38,14 +38,14 @@ class ChildWorkflow
     private string $value = '';
 
     #[WorkflowMethod('Child')]
-    public function run()
+    public function run(): string
     {
-        yield Workflow::await(fn(): bool => $this->value !== '');
+        Workflow::await(fn(): bool => $this->value !== '');
         return $this->value;
     }
 
     #[SignalMethod('my_signal')]
-    public function mySignal(string $arg)
+    public function mySignal(string $arg): void
     {
         $this->value = $arg;
     }

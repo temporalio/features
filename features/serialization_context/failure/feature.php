@@ -55,10 +55,10 @@ class FeatureActivity
 class FeatureWorkflow
 {
     #[WorkflowMethod('SerializationContext_Failure')]
-    public function run()
+    public function run(): void
     {
         try {
-            yield Workflow::executeActivity(
+            Workflow::executeActivity(
                 'SerializationContext_Failure.fail',
                 [],
                 ActivityOptions::new()

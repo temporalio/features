@@ -20,9 +20,9 @@ use Temporal\Workflow\WorkflowMethod;
 class FeatureWorkflow
 {
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): void
     {
-        yield Workflow::newActivityStub(
+        Workflow::newActivityStub(
             EmptyActivity::class,
             ActivityOptions::new()->withStartToCloseTimeout(3),
         )->dummy();

@@ -21,12 +21,12 @@ class FeatureWorkflow
     private array $values = [];
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): array
     {
         // Non-deterministic hack
         $replay = Workflow::isReplaying();
 
-        yield Workflow::await(fn(): bool => $this->values !== []);
+        Workflow::await(fn(): bool => $this->values !== []);
 
         // Add some blocking lag 300ms
         \usleep(300_000);
@@ -35,7 +35,7 @@ class FeatureWorkflow
     }
 
     #[SignalMethod('add')]
-    public function add(int $arg)
+    public function add(int $arg): void
     {
         $this->values[] = $arg;
     }

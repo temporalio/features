@@ -21,9 +21,9 @@ class FeatureWorkflow
     private bool $beDone = false;
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): void
     {
-        yield Workflow::await(fn(): bool => $this->beDone);
+        Workflow::await(fn(): bool => $this->beDone);
     }
 
     #[QueryMethod('the_query')]

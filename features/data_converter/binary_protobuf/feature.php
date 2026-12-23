@@ -27,7 +27,7 @@ const EXPECTED_RESULT = "\xDE\xAD\xBE\xEF";
 class FeatureWorkflow
 {
     #[WorkflowMethod('Workflow')]
-    public function run(DataBlob $data)
+    public function run(DataBlob $data): DataBlob
     {
         return $data;
     }

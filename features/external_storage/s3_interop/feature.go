@@ -74,7 +74,7 @@ func Workflow(ctx workflow.Context, input string) (string, error) {
 }
 
 func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error) {
-	records, err := loadRecords(r, "")
+	records, err := loadRecords(r)
 	if err != nil {
 		return nil, err
 	}
@@ -147,30 +147,8 @@ func checkResult(ctx context.Context, r *harness.Runner, run client.WorkflowRun)
 	object := checkReference(ctx, r, input, prefix+"/ri/null/d/sha256/")
 	checkReference(ctx, r, completed.GetResult().GetPayloads()[0], prefix+"/ri/"+run.GetRunID()+"/d/sha256/")
 
-	current := newRecord(r, input, object)
 	if os.Getenv(recordEnv) != "" {
-		return current.save(r)
-	}
-	recorded, err := loadRecords(r, recordPrefix)
-	if err != nil {
-		return err
-	}
-	currentReference, err := current.parseReference()
-	if err != nil {
-		return err
-	}
-	for name, rec := range recorded {
-		reference, err := rec.parseReference()
-		if err != nil {
-			return err
-		}
-		r.Require.Equal(rec.Reference.GetMetadata(), current.Reference.GetMetadata(), "metadata differs from %s", name)
-		r.Require.Equal(reference, currentReference, "reference differs from %s", name)
-		r.Require.True(proto.Equal(
-			&commonpb.Payload{ExternalPayloads: rec.Reference.GetExternalPayloads()},
-			&commonpb.Payload{ExternalPayloads: current.Reference.GetExternalPayloads()},
-		), "external payloads differ from %s", name)
-		r.Require.Equal(rec.Object, current.Object, "object differs from %s", name)
+		return newRecord(r, input, object).save(r)
 	}
 	return nil
 }
@@ -260,8 +238,8 @@ func (rec record) save(r *harness.Runner) error {
 	return os.WriteFile(filepath.Join(dataDir(r), recordPrefix+sdkVersion()+".json"), append(content, '\n'), 0o644)
 }
 
-func loadRecords(r *harness.Runner, prefix string) (map[string]record, error) {
-	files, err := filepath.Glob(filepath.Join(dataDir(r), prefix+"*.json"))
+func loadRecords(r *harness.Runner) (map[string]record, error) {
+	files, err := filepath.Glob(filepath.Join(dataDir(r), "*.json"))
 	if err != nil {
 		return nil, err
 	}

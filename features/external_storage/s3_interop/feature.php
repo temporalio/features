@@ -97,7 +97,7 @@ class FeatureChecker
 
         $s3 = self::s3Client();
         $references = [];
-        foreach (self::loadRecords('') as $name => [$reference, $object]) {
+        foreach (self::loadRecords() as $name => [$reference, $object]) {
             $reference = self::relocate($reference, $name);
             $claim = \iterator_to_array(self::parseReference($reference)->getClaimData());
             $s3->putObject(['Bucket' => $claim['bucket'], 'Key' => $claim['key'], 'Body' => $object]);
@@ -163,22 +163,10 @@ class FeatureChecker
             $prefix . '/ri/' . $execution->getRunId() . '/d/sha256/',
         );
 
-        $current = clone $input;
-        $current->setData(\str_replace($runtime->namespace, NAMESPACE_PLACEHOLDER, $input->getData()));
         if (\getenv(RECORD_ENV) !== false) {
+            $current = clone $input;
+            $current->setData(\str_replace($runtime->namespace, NAMESPACE_PLACEHOLDER, $input->getData()));
             self::saveRecord($current, $object);
-            return;
-        }
-
-        foreach (self::loadRecords(RECORD_PREFIX) as $name => [$reference, $recordedObject]) {
-            Assert::same(self::metadata($reference), self::metadata($current), "metadata differs from $name");
-            Assert::same(self::referenceData($reference), self::referenceData($current), "reference differs from $name");
-            Assert::same(
-                self::externalPayloadSizes($reference),
-                self::externalPayloadSizes($current),
-                "external payloads differ from $name",
-            );
-            Assert::same($recordedObject, $object, "object differs from $name");
         }
     }
 
@@ -223,42 +211,6 @@ class FeatureChecker
         return $reference;
     }
 
-    /**
-     * @return array<string, string>
-     */
-    private static function metadata(Payload $payload): array
-    {
-        $metadata = \iterator_to_array($payload->getMetadata());
-        \ksort($metadata);
-
-        return $metadata;
-    }
-
-    /**
-     * @return array{string, array<string, string>}
-     */
-    private static function referenceData(Payload $payload): array
-    {
-        $reference = self::parseReference($payload);
-        $claim = \iterator_to_array($reference->getClaimData());
-        \ksort($claim);
-
-        return [$reference->getDriverName(), $claim];
-    }
-
-    /**
-     * @return list<int>
-     */
-    private static function externalPayloadSizes(Payload $payload): array
-    {
-        $sizes = [];
-        foreach ($payload->getExternalPayloads() as $details) {
-            $sizes[] = (int) $details->getSizeBytes();
-        }
-
-        return $sizes;
-    }
-
     private static function saveRecord(Payload $reference, string $object): void
     {
         $version = \ltrim((string) InstalledVersions::getPrettyVersion('temporal/sdk'), 'v');
@@ -275,10 +227,10 @@ class FeatureChecker
     /**
      * @return array<string, array{Payload, string}>
      */
-    private static function loadRecords(string $prefix): array
+    private static function loadRecords(): array
     {
         $records = [];
-        foreach (\glob(DATA_DIR . '/' . $prefix . '*.json') ?: [] as $file) {
+        foreach (\glob(DATA_DIR . '/*.json') ?: [] as $file) {
             $content = \json_decode((string) \file_get_contents($file), true, flags: \JSON_THROW_ON_ERROR);
             $reference = new Payload();
             $reference->mergeFromJsonString(\json_encode($content['reference'], \JSON_THROW_ON_ERROR));

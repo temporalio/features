@@ -15,8 +15,6 @@ The feature:
 * Signals the workflow with each recorded reference in the `data` directory. The workflow fails if it does not
   read the input value from each of them. This checks that each SDK reads the references and objects that the
   other SDKs and their earlier versions wrote.
-* Compares the reference and the object that the client wrote with the recorded data of the same SDK, so a
-  change of the format fails the feature.
 
 # Recorded data
 

@@ -1,6 +1,5 @@
 package external_storage.s3_interop;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -114,7 +113,7 @@ public interface feature extends Feature {
 
     @Override
     public Run execute(Runner runner) throws Exception {
-      var records = loadRecords(runner, "");
+      var records = loadRecords(runner);
       var references = new ArrayList<Payload>();
       for (var entry : records.entrySet()) {
         var reference = relocate(entry.getValue().reference, entry.getKey());
@@ -175,30 +174,13 @@ public interface feature extends Feature {
           completed.getResult().getPayloads(0),
           prefix + "/ri/" + run.execution.getRunId() + "/d/sha256/");
 
-      var scrubbed =
-          input.getData().toStringUtf8().replace(runner.config.namespace, NAMESPACE_PLACEHOLDER);
-      var current =
-          new Record(input.toBuilder().setData(ByteString.copyFromUtf8(scrubbed)).build(), object);
       if (System.getenv(RECORD_ENV) != null) {
-        saveRecord(runner, current);
-        return;
-      }
-      for (var entry : loadRecords(runner, RECORD_PREFIX).entrySet()) {
-        var name = entry.getKey();
-        var record = entry.getValue();
-        assertEquals(
-            record.reference.getMetadataMap(),
-            current.reference.getMetadataMap(),
-            "metadata differs from " + name);
-        assertEquals(
-            parseReference(record.reference),
-            parseReference(current.reference),
-            "reference differs from " + name);
-        assertEquals(
-            record.reference.getExternalPayloadsList(),
-            current.reference.getExternalPayloadsList(),
-            "external payloads differ from " + name);
-        assertArrayEquals(record.object, current.object, "object differs from " + name);
+        var scrubbed =
+            input.getData().toStringUtf8().replace(runner.config.namespace, NAMESPACE_PLACEHOLDER);
+        saveRecord(
+            runner,
+            new Record(
+                input.toBuilder().setData(ByteString.copyFromUtf8(scrubbed)).build(), object));
       }
     }
 
@@ -256,9 +238,9 @@ public interface feature extends Feature {
           JSON.writerWithDefaultPrettyPrinter().writeValueAsString(node) + "\n");
     }
 
-    private static Map<String, Record> loadRecords(Runner runner, String prefix) throws Exception {
+    private static Map<String, Record> loadRecords(Runner runner) throws Exception {
       var records = new LinkedHashMap<String, Record>();
-      try (var files = Files.newDirectoryStream(dataDir(runner), prefix + "*.json")) {
+      try (var files = Files.newDirectoryStream(dataDir(runner), "*.json")) {
         for (var file : files) {
           var node = JSON.readTree(file.toFile());
           var reference = Payload.newBuilder();

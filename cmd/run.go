@@ -156,16 +156,17 @@ type Runner struct {
 	log    log.Logger
 	config RunConfig
 	// Root of the features repo
-	rootDir        string
-	createTime     time.Time
-	program        sdkbuild.Program
-	crossPrograms  map[string]sdkbuild.Program
-	crossLanguage  bool
-	crossVersions  map[string]string
-	crossLanguages []string
-	outcomes       Summary
-	unreported     int
-	serverVersion  string
+	rootDir           string
+	createTime        time.Time
+	program           sdkbuild.Program
+	crossPrograms     map[string]sdkbuild.Program
+	crossLanguage     bool
+	crossVersions     map[string]string
+	crossLanguages    []string
+	outcomes          Summary
+	pending           map[string]struct{}
+	resolvedTSVersion string
+	serverVersion     string
 }
 
 type runBatch struct {
@@ -397,6 +398,12 @@ func (r *Runner) runFeatures(ctx context.Context, features []*RunFeature, patter
 	}
 
 	batches := r.makeRunBatches(features)
+	r.pending = make(map[string]struct{})
+	for _, batch := range batches {
+		for _, feature := range batch.Run.Features {
+			r.pending[feature.SummaryName()] = struct{}{}
+		}
+	}
 	for i, batch := range batches {
 		if i > 0 {
 			fmt.Println()
@@ -511,12 +518,7 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 		summary = rewriteVariantSummary(summary, batch.Run.Features)
 	}
 	r.logFeatureSummary(label, summary)
-	r.outcomes = append(r.outcomes, summary...)
-	for _, feature := range batch.Run.Features {
-		if _, ok := summary.Find(feature.SummaryName()); !ok {
-			r.unreported++
-		}
-	}
+	r.recordOutcomes(summary)
 	if err != nil {
 		return err
 	}

@@ -102,7 +102,7 @@ func (r *Runner) runCrossLanguageBatch(ctx context.Context, config RunConfig, ba
 		label = "default"
 	}
 	r.logFeatureSummary(label, summary)
-	r.outcomes = append(r.outcomes, summary...)
+	r.recordOutcomes(summary)
 	if failed {
 		return fmt.Errorf("cross-language feature failed")
 	}

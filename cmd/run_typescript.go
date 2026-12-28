@@ -88,6 +88,9 @@ func (r *Runner) RunTypeScriptExternal(ctx context.Context, run *cmd.Run) error 
 			return err
 		}
 	}
+	if r.resolvedTSVersion == "" && r.config.Version == "" {
+		r.resolvedTSVersion = installedTypeScriptVersion(r.program.Dir())
+	}
 
 	// Build args
 	args := []string{

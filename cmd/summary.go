@@ -23,23 +23,34 @@ import (
 
 func (r *Runner) resetSummary() {
 	r.outcomes = nil
-	r.unreported = 0
+	r.pending = nil
+	r.resolvedTSVersion = ""
 	r.serverVersion = ""
 }
 
 func (r *Runner) recordSkip(name, reason string) {
-	r.outcomes = append(r.outcomes, SummaryEntry{Name: name, Outcome: featureSkipped, Message: reason})
+	r.recordOutcomes(Summary{{Name: name, Outcome: featureSkipped, Message: reason}})
+}
+
+func (r *Runner) recordOutcomes(summary Summary) {
+	for _, entry := range summary {
+		switch entry.Outcome {
+		case FeaturePassed, featureFailed, featureSkipped:
+			delete(r.pending, entry.Name)
+		}
+	}
+	r.outcomes = append(r.outcomes, summary...)
 }
 
 func (r *Runner) recordHistoryFailure(name string, err error) {
 	entry := SummaryEntry{Name: name, Outcome: featureFailed, Message: err.Error()}
+	delete(r.pending, name)
 	for i := range r.outcomes {
 		if r.outcomes[i].Name == name {
 			r.outcomes[i] = entry
 			return
 		}
 	}
-	r.unreported--
 	r.outcomes = append(r.outcomes, entry)
 }
 
@@ -96,16 +107,8 @@ func (r *Runner) sdkVersion() string {
 	if version := os.Getenv("TEMPORAL_FEATURES_SDK_VERSION"); version != "" {
 		return version
 	}
-	if r.config.Lang == "ts" && r.program != nil {
-		data, err := os.ReadFile(filepath.Join(r.program.Dir(), "node_modules", "@temporalio", "worker", "package.json"))
-		if err == nil {
-			var pkg struct {
-				Version string `json:"version"`
-			}
-			if json.Unmarshal(data, &pkg) == nil && pkg.Version != "" {
-				return pkg.Version
-			}
-		}
+	if r.config.Lang == "ts" && r.resolvedTSVersion != "" {
+		return r.resolvedTSVersion
 	}
 	if r.config.Lang == "go" && r.config.DirName == "" {
 		if info, ok := debug.ReadBuildInfo(); ok {
@@ -123,6 +126,20 @@ func (r *Runner) sdkVersion() string {
 		}
 	}
 	return "unknown"
+}
+
+func installedTypeScriptVersion(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, "node_modules", "@temporalio", "worker", "package.json"))
+	if err != nil {
+		return ""
+	}
+	var pkg struct {
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(data, &pkg) != nil {
+		return ""
+	}
+	return pkg.Version
 }
 
 func shellArg(arg string) string {
@@ -206,8 +223,8 @@ func (r *Runner) formatSummary(w io.Writer, markdown bool, runErr error) {
 		}
 	}
 	fmt.Fprintf(w, "\nPassed: %d | Failed: %d | Skipped: %d", passed, len(failed), len(skipped))
-	if r.unreported > 0 {
-		fmt.Fprintf(w, " | No outcome reported: %d", r.unreported)
+	if len(r.pending) > 0 {
+		fmt.Fprintf(w, " | No outcome reported: %d", len(r.pending))
 	}
 	fmt.Fprintln(w)
 	if runErr != nil {
@@ -249,8 +266,15 @@ func (r *Runner) formatSummary(w io.Writer, markdown bool, runErr error) {
 					fmt.Fprint(w, "\n  ")
 				}
 				fmt.Fprintf(w, "Rerun: %s", code(r.rerunCommand(feature)))
+				var notes []string
 				if variant {
-					fmt.Fprint(w, " (reruns all variants)")
+					notes = append(notes, "reruns all variants")
+				}
+				if r.config.Server != "" {
+					notes = append(notes, "uses embedded dev server; original run used an external server")
+				}
+				if len(notes) > 0 {
+					fmt.Fprintf(w, " (%s)", strings.Join(notes, "; "))
 				}
 			}
 			fmt.Fprintln(w)

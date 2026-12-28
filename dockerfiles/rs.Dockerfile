@@ -55,6 +55,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app/temporal-features /app/temporal-features
+COPY LICENSE THIRD_PARTY_NOTICES.md /app/
+COPY LICENSES/ /app/LICENSES/
 COPY --from=build /app/prepared/program /app/prepared/program
 COPY --from=build /app/features /app/features
 COPY --from=build /app/dockerfiles/dynamicconfig /app/dockerfiles/dynamicconfig

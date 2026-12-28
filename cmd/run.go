@@ -40,8 +40,9 @@ import (
 const nexusFeatureDirPrefix = "nexus/"
 
 const (
-	summaryListenAddr               = "127.0.0.1:0"
 	FeaturePassed                   = "PASSED"
+	featureFailed                   = "FAILED"
+	featureSkipped                  = "SKIPPED"
 	featureNamespaceCapabilitiesEnv = "FEATURE_NAMESPACE_CAPABILITIES"
 )
 
@@ -162,6 +163,9 @@ type Runner struct {
 	crossLanguage  bool
 	crossVersions  map[string]string
 	crossLanguages []string
+	outcomes       Summary
+	unreported     int
+	serverVersion  string
 }
 
 type runBatch struct {
@@ -331,8 +335,9 @@ func (r *Runner) assertNamespaceCapabilities(ctx context.Context, config RunConf
 
 // Run runs all matching features for the given patterns (or all if no patterns
 // given).
-func (r *Runner) Run(ctx context.Context, patterns []string) error {
-	var err error
+func (r *Runner) Run(ctx context.Context, patterns []string) (err error) {
+	r.resetSummary()
+	defer func() { r.printSummary(err) }()
 	if r.config.Lang, err = normalizeLangName(r.config.Lang); err != nil {
 		return err
 	}
@@ -414,6 +419,7 @@ func (r *Runner) filterFeaturesForExternalServer(features []*RunFeature, pattern
 	for _, feature := range features {
 		if len(feature.Config.RunVariants) > 0 {
 			r.log.Info("Skipping feature with runVariants for external server run", "Feature", feature.Dir)
+			r.recordSkip(feature.Dir, "run variants require the embedded dev server")
 			continue
 		}
 		filtered = append(filtered, feature)
@@ -450,6 +456,7 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 		}
 		defer server.Stop()
 		config.Server = server.FrontendHostPort()
+		r.recordServerVersion(ctx, server.Client())
 		r.log.Info("Started server", "HostPort", config.Server, "Variant", label, "DynamicConfigOverrides", batch.DynamicConfig)
 	} else {
 		if batch.VariantName != "" {
@@ -460,6 +467,7 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 		if err != nil {
 			return err
 		}
+		r.discoverExternalServerVersion(ctx, config)
 	}
 	if err := r.assertNamespaceCapabilities(ctx, config, batch.Capabilities); err != nil {
 		return err
@@ -493,17 +501,43 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 		return r.runCrossLanguageBatch(ctx, config, batch)
 	}
 
-	l, err := net.Listen("tcp", summaryListenAddr)
+	r.log.Info("Running feature batch", "Variant", label, "Features", featureSummaryNames(batch.Run.Features))
+
+	summary, received, err := r.collectHarnessSummary(func(uri string) error {
+		config.SummaryURI = uri
+		return r.runHarness(ctx, config, batch.Run)
+	})
+	if batch.VariantName != "" {
+		summary = rewriteVariantSummary(summary, batch.Run.Features)
+	}
+	r.logFeatureSummary(label, summary)
+	r.outcomes = append(r.outcomes, summary...)
+	for _, feature := range batch.Run.Features {
+		if _, ok := summary.Find(feature.SummaryName()); !ok {
+			r.unreported++
+		}
+	}
 	if err != nil {
 		return err
 	}
-	defer l.Close()
-	summaryChan := make(chan Summary, 1)
-	go r.summaryServer(l, summaryChan)
-	config.SummaryURI = "tcp://" + l.Addr().String()
+	if !received {
+		r.log.Debug("did not receive a test run summary - adopting legacy behavior for proxy and history checks")
+		for _, feature := range batch.Run.Features {
+			summary = append(summary, SummaryEntry{Name: feature.SummaryName(), Outcome: FeaturePassed})
+		}
+	}
 
-	r.log.Info("Running feature batch", "Variant", label, "Features", featureSummaryNames(batch.Run.Features))
+	// Preserve the original proxy and history check order.
+	if err := r.checkProxyConnections(proxyServer, batch.Run, summary); err != nil {
+		return err
+	}
+	origConfig := r.config
+	r.config = config
+	defer func() { r.config = origConfig }()
+	return r.handleHistory(ctx, batch.Run, summary)
+}
 
+func (r *Runner) runHarness(ctx context.Context, config RunConfig, run *cmd.Run) (err error) {
 	origConfig := r.config
 	r.config = config
 	// Local Go runs execute in-process, so they read namespace capabilities
@@ -515,7 +549,6 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 		r.config = origConfig
 	}()
 
-	err = nil
 	switch config.Lang {
 	case "go":
 		// If there's a version or prepared dir we run external, otherwise we run local
@@ -524,7 +557,7 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 				r.program, err = sdkbuild.GoProgramFromDir(filepath.Join(r.rootDir, config.DirName))
 			}
 			if err == nil {
-				err = r.RunGoExternal(ctx, batch.Run)
+				err = r.RunGoExternal(ctx, run)
 			}
 		} else {
 			err = cmd.NewRunner(cmd.RunConfig{
@@ -536,21 +569,21 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 				TLSServerName:  config.TLSServerName,
 				SummaryURI:     config.SummaryURI,
 				HTTPProxyURL:   config.HTTPProxyURL,
-			}).Run(ctx, batch.Run)
+			}).Run(ctx, run)
 		}
 	case "java":
 		if config.DirName != "" {
 			r.program, err = sdkbuild.JavaProgramFromDir(filepath.Join(r.rootDir, config.DirName))
 		}
 		if err == nil {
-			err = r.RunJavaExternal(ctx, batch.Run)
+			err = r.RunJavaExternal(ctx, run)
 		}
 	case "ts":
 		if config.DirName != "" {
 			r.program, err = sdkbuild.TypeScriptProgramFromDir(filepath.Join(r.rootDir, config.DirName))
 		}
 		if err == nil {
-			err = r.RunTypeScriptExternal(ctx, batch.Run)
+			err = r.RunTypeScriptExternal(ctx, run)
 		}
 	case "php":
 		if config.DirName != "" {
@@ -560,21 +593,21 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 			)
 		}
 		if err == nil {
-			err = r.RunPhpExternal(ctx, batch.Run)
+			err = r.RunPhpExternal(ctx, run)
 		}
 	case "py":
 		if config.DirName != "" {
 			r.program, err = sdkbuild.PythonProgramFromDir(filepath.Join(r.rootDir, config.DirName))
 		}
 		if err == nil {
-			err = r.RunPythonExternal(ctx, batch.Run)
+			err = r.RunPythonExternal(ctx, run)
 		}
 	case "cs":
 		if config.DirName != "" {
 			r.program, err = sdkbuild.DotNetProgramFromDir(filepath.Join(r.rootDir, config.DirName))
 		}
 		if err == nil {
-			err = r.RunDotNetExternal(ctx, batch.Run)
+			err = r.RunDotNetExternal(ctx, run)
 		}
 	case "rb":
 		if config.DirName != "" {
@@ -584,33 +617,22 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 			)
 		}
 		if err == nil {
-			err = r.RunRubyExternal(ctx, batch.Run)
+			err = r.RunRubyExternal(ctx, run)
 		}
 	case "rs":
 		if config.DirName != "" {
 			r.program, err = sdkbuild.RustProgramFromDir(filepath.Join(r.rootDir, config.DirName))
 		}
 		if err == nil {
-			err = r.RunRustExternal(ctx, batch.Run)
+			err = r.RunRustExternal(ctx, run)
 		}
 	default:
 		err = fmt.Errorf("unrecognized language")
 	}
-	if err != nil {
-		return err
-	}
-	l.Close()
-	summary, ok := <-summaryChan
-	if !ok {
-		r.log.Debug("did not receive a test run summary - adopting legacy behavior of assuming no tests were skipped")
-		for _, feature := range batch.Run.Features {
-			summary = append(summary, SummaryEntry{Name: feature.SummaryName(), Outcome: FeaturePassed})
-		}
-	} else if batch.VariantName != "" {
-		summary = rewriteVariantSummary(summary, batch.Run.Features)
-	}
-	r.logFeatureSummary(label, summary)
+	return err
+}
 
+func (r *Runner) checkProxyConnections(proxyServer *harness.HTTPConnectProxyServer, run *cmd.Run, summary Summary) error {
 	// For features that expected proxy connections, count how many expected
 	// ignoring skips and compare count with actual. If any failed we don't need
 	// even do the comparison.
@@ -618,11 +640,11 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 		var anyFailed bool
 		var expectUnauthedProxyCount, expectAuthedProxyCount int
 		for _, summ := range summary {
-			if summ.Outcome == "FAILED" {
+			if summ.Outcome == featureFailed {
 				anyFailed = true
 				break
-			} else if summ.Outcome == "PASSED" {
-				for _, feature := range batch.Run.Features {
+			} else if summ.Outcome == FeaturePassed {
+				for _, feature := range run.Features {
 					if feature.SummaryName() == summ.Name {
 						expectUnauthedProxyCount += feature.Config.ExpectUnauthedProxyCount
 						expectAuthedProxyCount += feature.Config.ExpectAuthedProxyCount
@@ -646,7 +668,7 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 		}
 	}
 
-	return r.handleHistory(ctx, batch.Run, summary)
+	return nil
 }
 
 func featureSummaryNames(features []cmd.RunFeature) []string {
@@ -709,7 +731,7 @@ func (r *Runner) handleHistory(ctx context.Context, run *cmd.Run, summary Summar
 			r.log.Info("skipping history check because feature not listed in execution summary", "feature", feature.SummaryName())
 			continue
 		}
-		if entry.Outcome == "SKIPPED" {
+		if entry.Outcome == featureSkipped {
 			r.log.Info("skipping history check because feature was skipped", "feature", feature.Dir, "reason", entry.Message)
 			continue
 		}
@@ -740,6 +762,7 @@ func (r *Runner) handleHistory(ctx context.Context, run *cmd.Run, summary Summar
 		// Check history
 		if err := r.handleSingleHistory(ctx, cl, feature); err != nil {
 			failureCount++
+			r.recordHistoryFailure(feature.SummaryName(), err)
 			r.log.Error("Feature history handling failed", "Feature", feature.Dir, "error", err)
 		}
 	}
@@ -836,33 +859,40 @@ func (r *Runner) handleSingleHistory(ctx context.Context, client client.Client, 
 //   - Name (string) the name of the test
 //   - Outcome (string) one of PASSED|FAILED|SKIPPED
 //   - Message (string) a free text field
-func (r *Runner) summaryServer(l net.Listener, out chan<- Summary) {
+func (r *Runner) summaryServer(l net.Listener, harnessDone <-chan struct{}, out chan<- Summary) {
+	defer close(out)
 	conn, err := l.Accept()
 	if err != nil {
-		// Accept returns an error if the listener is closed
-		close(out)
 		return
 	}
 	defer conn.Close()
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-harnessDone:
+			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		case <-done:
+		}
+	}()
 	summary := Summary{}
 	rdr := bufio.NewReaderSize(conn, 4096)
 	for {
 		line, err := rdr.ReadBytes('\n')
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
+		if len(line) != 0 {
+			var entry SummaryEntry
+			if decodeErr := json.Unmarshal(line, &entry); decodeErr != nil {
+				r.log.Error("error unmarshalling summary entry", "error", decodeErr.Error(), "line", string(line))
+			} else {
+				summary = append(summary, entry)
 			}
-			r.log.Error("error reading from summary socket", "error", err.Error())
-			close(out)
-			return
 		}
-		var entry SummaryEntry
-		err = json.Unmarshal(line, &entry)
 		if err != nil {
-			r.log.Error("error unmarshalling summary entry", "error", err.Error(), "line", string(line))
-			continue
+			if !errors.Is(err, io.EOF) {
+				r.log.Error("error reading from summary socket", "error", err.Error())
+			}
+			break
 		}
-		summary = append(summary, entry)
 	}
 	out <- summary
 }
@@ -956,6 +986,8 @@ func (r *Runner) createNexusEndpoints(ctx context.Context, config RunConfig, run
 			for _, f := range run.Features {
 				if !strings.HasPrefix(f.Dir, nexusFeatureDirPrefix) {
 					kept = append(kept, f)
+				} else {
+					r.recordSkip(f.SummaryName(), "server denied Nexus endpoint creation")
 				}
 			}
 			run.Features = kept

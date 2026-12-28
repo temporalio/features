@@ -131,6 +131,10 @@ func TestFilterFeaturesForExternalServerSkipsImplicitRunVariants(t *testing.T) {
 	if len(filtered) != 1 || filtered[0].Dir != "activity/basic" {
 		t.Fatalf("filtered features = %+v", filtered)
 	}
+	if len(r.outcomes) != 1 || r.outcomes[0].Name != "worker_shutdown/poll_complete_on_shutdown" ||
+		r.outcomes[0].Outcome != featureSkipped || r.outcomes[0].Message == "" {
+		t.Fatalf("skip outcomes = %+v", r.outcomes)
+	}
 }
 
 func TestFilterFeaturesForExternalServerKeepsExplicitRunVariants(t *testing.T) {

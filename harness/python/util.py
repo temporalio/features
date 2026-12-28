@@ -12,6 +12,8 @@ from temporalio.workflow import UpdateMethodMultiParam
 
 # The update utilities below are copied from
 # https://github.com/temporalio/sdk-python/blob/main/tests/helpers/__init__.py
+# Copyright (c) 2022 Temporal Technologies Inc.  All rights reserved.
+# Licensed under the MIT license in LICENSE.
 
 
 async def admitted_update_task(

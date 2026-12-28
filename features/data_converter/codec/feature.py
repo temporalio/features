@@ -54,6 +54,8 @@ async def check_result(_: Runner, handle: WorkflowHandle) -> None:
 
 
 # Based on samples-python/encryption/codec.py
+# Copyright (c) 2022 Temporal Technologies Inc.  All rights reserved.
+# Licensed under the MIT license in LICENSE.
 class Base64PayloadCodec(PayloadCodec):
     def __init__(self) -> None:
         super().__init__()

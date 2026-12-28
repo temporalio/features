@@ -5,6 +5,9 @@
  *
  *  Modifications copyright (C) 2017 Uber Technologies, Inc.
  *
+ *  Adapted from CryptCodec.java in temporalio/samples-java.
+ *  This version uses Base64 encoding in place of encryption.
+ *
  *  Licensed under the Apache License, Version 2.0 (the "License"). You may not
  *  use this file except in compliance with the License. A copy of the License is
  *  located at
@@ -29,7 +32,6 @@ import java.util.Base64;
 import java.util.List;
 import java.util.stream.Collectors;
 
-// Adapted from samples-java, encryptedpayloads/CryptCodec.java
 public class Base64Codec implements PayloadCodec {
 
   public static final ByteString METADATA_ENCODING =

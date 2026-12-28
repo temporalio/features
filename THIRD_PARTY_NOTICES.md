@@ -29,7 +29,7 @@ was adapted from Go's [`TestTransportProxy` in `src/net/http/transport_test.go`]
 under the [BSD-3-Clause license](LICENSES/BSD-3-Clause.txt).
 
 - Copyright 2011 The Go Authors. All rights reserved. (upstream source)
-- Copyright 2009 The Go Authors. (license text)
+- Copyright (c) 2009 The Go Authors. All rights reserved. (license text)
 
 ## MIT
 

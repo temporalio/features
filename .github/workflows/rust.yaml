@@ -102,12 +102,26 @@ jobs:
       # Run the selected native binary, not the published features-tests-rs image.
       - name: Run features with current native replay and outer history comparison
         env:
+          FEATURES_REPORT_PATH: ${{ runner.temp }}/feature-outcomes.json
+          FEATURES_REPORT_SDK_VERSION: ${{ inputs.version }}
+          SOURCE_BUILD: ${{ inputs.version-is-repo-ref }}
           SERVER_ARTIFACT: ${{ inputs.docker-image-artifact-name }}
           WAIT_EXTRA_FOR_NAMESPACE: 'true'
         run: |
+          if [ "$SOURCE_BUILD" = true ]; then
+            export FEATURES_REPORT_SDK_VERSION="$(git -C ../sdk-rust rev-parse HEAD)"
+          fi
           args=()
           if [ -n "$SERVER_ARTIFACT" ]; then args+=(--server localhost:7233 --namespace default); fi
           ./temporal-features run --lang rs --prepared-dir program-ci-rust "${args[@]}"
+
+      - name: Upload feature outcomes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: feature-outcomes-rs-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/feature-outcomes.json
+
       - name: Show server logs
         if: always() && inputs.docker-image-artifact-name
         run: docker compose -f dockerfiles/docker-compose.yml logs

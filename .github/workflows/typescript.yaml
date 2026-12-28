@@ -153,14 +153,23 @@ jobs:
       - name: Run SDK-features tests directly
         if: inputs.docker-image-artifact-name == ''
         env:
+          FEATURES_REPORT_PATH: ${{ runner.temp }}/feature-outcomes.json
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_VERSION_IS_REPO_REF: ${{ inputs.version-is-repo-ref }}
         run: |
           if [ "$INPUT_VERSION_IS_REPO_REF" = "true" ]; then
+            export FEATURES_REPORT_SDK_VERSION="$(git -C ../sdk-ts rev-parse HEAD)"
             go run . run --lang ts --version "$(realpath ../sdk-ts)"
           else
             go run . run --lang ts --version "$INPUT_VERSION"
           fi
+
+      - name: Upload feature outcomes
+        if: always() && inputs.docker-image-artifact-name == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: feature-outcomes-ts-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/feature-outcomes.json
 
       # Running the tests in their own step keeps the logs readable
       - name: Run containerized SDK-features tests

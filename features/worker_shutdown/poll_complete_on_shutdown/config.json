@@ -1,4 +1,15 @@
 {
+  "contract": "Stop workflow task pollers promptly while honoring the namespace shutdown capability.",
+  "applicability": {
+    "rb": {
+      "status": "applicable",
+      "reason": "Ruby polls workflow tasks and supports graceful worker shutdown."
+    },
+    "rs": {
+      "status": "applicable",
+      "reason": "Rust polls workflow tasks and supports graceful worker shutdown."
+    }
+  },
   "runVariants": [
     {
       "name": "cancel-worker-polls-enabled",

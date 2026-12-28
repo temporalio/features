@@ -1,3 +1,4 @@
 {
+  "contract": "Preserve trace context across client and worker SDKs with codec-encoded headers.",
   "crossLanguage": true
 }

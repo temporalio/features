@@ -115,11 +115,27 @@ func main() {
 			runner.crossPrograms = map[string]sdkbuild.Program{
 				"ts": preparedCrossLanguageProgram{root},
 			}
+			runner.crossLanguage = true
+			runner.crossVersions = map[string]string{"ts": "1.26.0"}
+			runner.report = &runReport{byName: map[string]*featureResult{}}
+			runner.expectFeature(&discoveredFeature{
+				RunFeature: RunFeature{Dir: "sample"}, languages: []string{"ts"},
+			})
 			err := runner.runCrossLanguageBatch(t.Context(), RunConfig{}, runBatch{
 				Run: &hcmd.Run{Features: []hcmd.RunFeature{{Dir: "sample", TaskQueue: "queue"}}},
 			})
 			if (err != nil) != (exit != "0") {
 				t.Fatalf("driver exit=%s: unexpected result %v", exit, err)
+			}
+			result := runner.report.Results[0]
+			if result.SDKVersions["ts"] != "1.26.0" {
+				t.Fatalf("unexpected participant versions: %v", result.SDKVersions)
+			}
+			if exit == "0" && result.Outcome != "PASSED" {
+				t.Fatalf("successful driver reported %+v", result)
+			}
+			if exit != "0" && (result.Outcome != "FAILED" || result.RerunCommand == "") {
+				t.Fatalf("failed driver reported %+v", result)
 			}
 		})
 	}

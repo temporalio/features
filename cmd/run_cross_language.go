@@ -41,6 +41,7 @@ func runCrossLanguageCmd() *cli.Command {
 				Name: "retain-temp-dir", Destination: &config.RetainTempDir,
 				Usage: "Do not delete temporary SDK and driver builds",
 			},
+			reportFlag(),
 		}, config.dockerRunFlags()...),
 		Action: func(ctx *cli.Context) error {
 			versions, err := config.sdkVersions()
@@ -56,11 +57,13 @@ func runCrossLanguageCmd() *cli.Command {
 				}
 				runner.crossLanguages = append(runner.crossLanguages, lang)
 			}
-			features, err := runner.GlobCrossLanguageFeatures(ctx.Args().Slice())
-			if err != nil {
-				return err
-			}
-			return runner.runFeatures(ctx.Context, features, ctx.Args().Slice())
+			return runner.withRunReport(ctx, func() error {
+				features, err := runner.GlobCrossLanguageFeatures(ctx.Args().Slice())
+				if err != nil {
+					return err
+				}
+				return runner.runFeatures(ctx.Context, features, ctx.Args().Slice())
+			})
 		},
 	}
 }
@@ -99,6 +102,7 @@ func (r *Runner) runCrossLanguageBatch(ctx context.Context, config RunConfig, ba
 	if label == "" {
 		label = "default"
 	}
+	r.recordSummary(summary)
 	r.logFeatureSummary(label, summary)
 	if failed {
 		return fmt.Errorf("cross-language feature failed")
@@ -112,7 +116,7 @@ func (r *Runner) runCrossLanguageFeature(
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	dir := filepath.Join(r.rootDir, "features", filepath.FromSlash(feature.Dir))
-	files, err := filepath.Glob(filepath.Join(dir, "feature.*"))
+	files, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
@@ -121,8 +125,8 @@ func (r *Runner) runCrossLanguageFeature(
 		Programs: map[string]crosslanguage.Program{},
 	}
 	for _, file := range files {
-		lang := strings.TrimPrefix(filepath.Ext(file), ".")
-		if _, err := normalizeLangName(lang); err != nil {
+		lang := featureFileLanguage(file.Name())
+		if file.IsDir() || lang == "" {
 			continue
 		}
 		if len(r.crossLanguages) != 0 && !slices.Contains(r.crossLanguages, lang) {

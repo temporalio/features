@@ -104,13 +104,22 @@ func (r RunFeature) SummaryName() string {
 
 // RunFeatureConfig is config from config.json.
 type RunFeatureConfig struct {
-	CrossLanguage            bool               `json:"crossLanguage"`
-	NoWorkflow               bool               `json:"noWorkflow"`
-	NeedsNexusEndpoint       bool               `json:"needsNexusEndpoint"`
-	Go                       RunFeatureConfigGo `json:"go"`
-	ExpectUnauthedProxyCount int                `json:"expectUnauthedProxyCount"`
-	ExpectAuthedProxyCount   int                `json:"expectAuthedProxyCount"`
-	RunVariants              []RunVariantConfig `json:"runVariants"`
+	RequiredDynamicConfig    map[string]any                  `json:"requiredDynamicConfig"`
+	Contract                 string                          `json:"contract"`
+	Applicability            map[string]FeatureApplicability `json:"applicability"`
+	CrossLanguage            bool                            `json:"crossLanguage"`
+	NoWorkflow               bool                            `json:"noWorkflow"`
+	NeedsNexusEndpoint       bool                            `json:"needsNexusEndpoint"`
+	Go                       RunFeatureConfigGo              `json:"go"`
+	ExpectUnauthedProxyCount int                             `json:"expectUnauthedProxyCount"`
+	ExpectAuthedProxyCount   int                             `json:"expectAuthedProxyCount"`
+	RunVariants              []RunVariantConfig              `json:"runVariants"`
+}
+
+// FeatureApplicability declares whether a contract applies to an SDK.
+type FeatureApplicability struct {
+	Status string `json:"status"`
+	Reason string `json:"reason"`
 }
 
 // RunVariantConfig describes one named way to run a feature. Variants are
@@ -366,6 +375,14 @@ func (r *RunFeatureConfig) LoadFromDir(dir string) error {
 }
 
 func (r *RunFeatureConfig) Validate() error {
+	for lang, declaration := range r.Applicability {
+		if declaration.Status != "applicable" && declaration.Status != "not_applicable" {
+			return fmt.Errorf("invalid applicability status %q for %s", declaration.Status, lang)
+		}
+		if strings.TrimSpace(declaration.Reason) == "" {
+			return fmt.Errorf("applicability declaration for %s requires a reason", lang)
+		}
+	}
 	seen := make(map[string]struct{}, len(r.RunVariants))
 	for _, variant := range r.RunVariants {
 		if variant.Name == "" {

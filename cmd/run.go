@@ -50,9 +50,12 @@ func runCmd() *cli.Command {
 	return &cli.Command{
 		Name:  "run",
 		Usage: "Run a test or set of tests",
-		Flags: config.flags(),
+		Flags: append(config.flags(), reportFlag()),
 		Action: func(ctx *cli.Context) error {
-			return NewRunner(config).Run(ctx.Context, ctx.Args().Slice())
+			runner := NewRunner(config)
+			return runner.withRunReport(ctx, func() error {
+				return runner.Run(ctx.Context, ctx.Args().Slice())
+			})
 		},
 	}
 }
@@ -152,6 +155,7 @@ func (r *RunConfig) flags() []cli.Flag {
 
 // Runner can run features.
 type Runner struct {
+	report *runReport
 	log    log.Logger
 	config RunConfig
 	// Root of the features repo
@@ -414,6 +418,7 @@ func (r *Runner) filterFeaturesForExternalServer(features []*RunFeature, pattern
 	for _, feature := range features {
 		if len(feature.Config.RunVariants) > 0 {
 			r.log.Info("Skipping feature with runVariants for external server run", "Feature", feature.Dir)
+			r.recordFeatureSkip(feature, "run variants require an embedded server")
 			continue
 		}
 		filtered = append(filtered, feature)
@@ -461,6 +466,7 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 			return err
 		}
 	}
+	r.recordServerVersion(ctx, config, batch.Run.Features)
 	if err := r.assertNamespaceCapabilities(ctx, config, batch.Capabilities); err != nil {
 		return err
 	}
@@ -596,18 +602,24 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 	default:
 		err = fmt.Errorf("unrecognized language")
 	}
-	if err != nil {
+	// Collect reports even if the harness failed after reporting some features.
+	if err != nil && r.report == nil {
 		return err
 	}
 	l.Close()
 	summary, ok := <-summaryChan
+	if batch.VariantName != "" {
+		summary = rewriteVariantSummary(summary, batch.Run.Features)
+	}
+	r.recordHarnessSummary(batch.Run.Features, summary)
+	if err != nil {
+		return err
+	}
 	if !ok {
 		r.log.Debug("did not receive a test run summary - adopting legacy behavior of assuming no tests were skipped")
 		for _, feature := range batch.Run.Features {
 			summary = append(summary, SummaryEntry{Name: feature.SummaryName(), Outcome: FeaturePassed})
 		}
-	} else if batch.VariantName != "" {
-		summary = rewriteVariantSummary(summary, batch.Run.Features)
 	}
 	r.logFeatureSummary(label, summary)
 
@@ -740,6 +752,7 @@ func (r *Runner) handleHistory(ctx context.Context, run *cmd.Run, summary Summar
 		// Check history
 		if err := r.handleSingleHistory(ctx, cl, feature); err != nil {
 			failureCount++
+			r.recordOutcome(feature.SummaryName(), "FAILED", fmt.Sprintf("history check: %v", err))
 			r.log.Error("Feature history handling failed", "Feature", feature.Dir, "error", err)
 		}
 	}
@@ -853,7 +866,11 @@ func (r *Runner) summaryServer(l net.Listener, out chan<- Summary) {
 				break
 			}
 			r.log.Error("error reading from summary socket", "error", err.Error())
-			close(out)
+			if r.report != nil && len(summary) > 0 {
+				out <- summary
+			} else {
+				close(out)
+			}
 			return
 		}
 		var entry SummaryEntry
@@ -956,6 +973,8 @@ func (r *Runner) createNexusEndpoints(ctx context.Context, config RunConfig, run
 			for _, f := range run.Features {
 				if !strings.HasPrefix(f.Dir, nexusFeatureDirPrefix) {
 					kept = append(kept, f)
+				} else {
+					r.recordOutcome(f.SummaryName(), "SKIPPED", "server does not permit Nexus endpoint creation")
 				}
 			}
 			run.Features = kept

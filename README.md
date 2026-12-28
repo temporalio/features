@@ -138,6 +138,37 @@ Note: features under `features/nexus/` are not supported against Temporal Cloud 
 require `OperatorService.CreateNexusEndpoint`, which is only exposed on self-hosted
 servers (e.g. the dev server).
 
+### Feature inventory and outcomes
+
+```sh
+go run . list --json
+go run . list --json --lang ruby 'worker_shutdown/*'
+go run . run --lang go --report /tmp/go-features.json activity/standalone
+```
+
+The inventory includes one row per feature, SDK language, and variant. An empty
+variant is the default run. The runner recognizes ordinary implementations by
+their `feature.<language>` files and cross-language features by
+`crossLanguage: true` in their config. Inventory rows are discovered before SDK
+selection or version checks. `implemented` records whether the source file exists.
+`applicability` is `applicable` for existing implementations by default and
+`unknown` for missing implementations unless the config declares otherwise.
+
+Both `run` and `run-cross-language` accept `--report <path>` or the
+`FEATURES_REPORT_PATH` environment variable. GitHub Actions publishes
+`feature-inventory` and uploads `feature-outcomes-*` for the feature jobs that
+run the CLI from the checkout, including failed test steps. Each result includes
+the selected SDK versions and the server version when available. The report
+also includes the features checkout revision. A cross-language result covers the
+driver and its selected participants together.
+
+Outcomes are `PASSED`, `FAILED`, `SKIPPED`, and `MISSING_REPORT`. A legacy harness
+that produces no summary leaves its feature outcomes as `MISSING_REPORT` when
+there is no observed feature failure. Skips include a reason. Failures include
+commands to rerun from the recorded revision. The rerun command selects the
+feature and uses its configured variants. A runner-level error records the error
+and command for the original selection.
+
 ### History Checking
 
 History files are present at `features/<path/to/feature>/history/history.<lang>.<version>.json`. By default, three
@@ -200,6 +231,13 @@ the `features/` directory.
 In addition to code for the feature, there are configuration settings that can be set in `config.json`. The possible
 settings are:
 
+- `contract` - Optional description of the behavior under test.
+- `applicability` - Optional map keyed by SDK language code. Each entry declares a
+  `status` of `applicable` or `not_applicable` and a `reason`. These declarations
+  describe coverage and do not affect test selection.
+- `requiredDynamicConfig` - Optional server settings that the feature requires.
+  This is inventory metadata. Set the values in the server configuration or use
+  `runVariants[].dynamicConfig` to apply overrides on embedded servers.
 - `go`
   - `minVersion` - Minimum version in Go this feature should be run in. The feature will be skipped in older versions.
 - `runVariants` - Optional list of named ways to run the feature. If present, the runner executes the feature once per

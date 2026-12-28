@@ -1,3 +1,7 @@
 {
+  "contract": "Start, await, and describe an activity independently of a workflow.",
+  "requiredDynamicConfig": {
+    "frontend.activityAPIsEnabled": true
+  },
   "noWorkflow": true
 }

@@ -28,6 +28,7 @@ func NewApp() *cli.App {
 		Commands: []*cli.Command{
 			prepareCmd(),
 			runCmd(),
+			listCmd(),
 			runCrossLanguageCmd(),
 			buildImageCmd(),
 			latestSdkVersionCmd(),

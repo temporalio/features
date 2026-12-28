@@ -65,6 +65,13 @@ jobs:
           go-version-file: go.mod
 
       - run: go build -o temporal-features
+      - name: Export feature inventory
+        run: ./temporal-features list --json > "${RUNNER_TEMP}/feature-inventory.json"
+      - name: Upload feature inventory
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: feature-inventory
+          path: ${{ runner.temp }}/feature-inventory.json
       - run: go test ./...
       - run: go vet ./...
       - run: go test ./...
@@ -292,6 +299,7 @@ jobs:
           workspaces: harness/rust
       - name: Run cross-language features
         env:
+          FEATURES_REPORT_PATH: ${{ runner.temp }}/feature-outcomes.json
           CS_SDK_VERSION: ${{ needs.build-go.outputs.csharp_latest }}
           GO_SDK_VERSION: ${{ needs.build-go.outputs.go_latest }}
           JAVA_SDK_VERSION: ${{ needs.build-go.outputs.java_latest }}
@@ -308,6 +316,12 @@ jobs:
             --sdk-version "rb=$RB_SDK_VERSION" \
             --sdk-version "rs=$RS_SDK_VERSION" \
             --sdk-version "ts=$TS_SDK_VERSION"
+      - name: Upload cross-language feature outcomes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: feature-outcomes-cross-language
+          path: ${{ runner.temp }}/feature-outcomes.json
 
   feature-tests-ts:
     permissions:

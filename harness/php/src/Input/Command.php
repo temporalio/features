@@ -27,6 +27,8 @@ final class Command
     /** @var non-empty-string|null */
     public ?string $tlsCaCert = null;
 
+    public ?string $summaryUri = null;
+
     public static function fromCommandLine(array $argv): self
     {
         $self = new self();
@@ -60,6 +62,11 @@ final class Command
 
             if (\str_starts_with($chunk, 'tls.ca-cert=')) {
                 $self->tlsCaCert = \substr($chunk, 11);
+                continue;
+            }
+
+            if (\str_starts_with($chunk, '--summary-uri=')) {
+                $self->summaryUri = \substr($chunk, \strlen('--summary-uri='));
                 continue;
             }
 

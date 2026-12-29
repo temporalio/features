@@ -21,6 +21,7 @@ final class Feature
     public array $converters = [];
 
     public function __construct(
+        public readonly string $dir,
         public readonly string $taskQueue,
     ) {
     }

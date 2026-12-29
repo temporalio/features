@@ -49,6 +49,9 @@ func (r *Runner) RunPhpExternal(ctx context.Context, run *cmd.Run) error {
 		// Features
 		run.ToArgs()...,
 	)
+	if r.config.SummaryURI != "" {
+		args = append(args, "--summary-uri="+r.config.SummaryURI)
+	}
 	// TLS
 	if r.config.ClientCertPath != "" {
 		clientCertPath, err := filepath.Abs(r.config.ClientCertPath)

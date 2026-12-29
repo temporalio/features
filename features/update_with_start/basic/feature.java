@@ -7,8 +7,8 @@ import io.temporal.api.enums.v1.WorkflowIdConflictPolicy;
 import io.temporal.client.UpdateOptions;
 import io.temporal.client.WithStartWorkflowOperation;
 import io.temporal.client.WorkflowClient;
-import io.temporal.client.WorkflowExecutionAlreadyStarted;
 import io.temporal.client.WorkflowException;
+import io.temporal.client.WorkflowExecutionAlreadyStarted;
 import io.temporal.client.WorkflowOptions;
 import io.temporal.client.WorkflowServiceException;
 import io.temporal.client.WorkflowUpdateException;
@@ -73,8 +73,7 @@ public interface feature extends Feature, SimpleWorkflow {
     @Override
     public void validateAdd(int delta) {
       if (delta < 0) {
-        throw ApplicationFailure.newFailure(
-            "delta must be non-negative: " + delta, "InvalidDelta");
+        throw ApplicationFailure.newFailure("delta must be non-negative: " + delta, "InvalidDelta");
       }
     }
 

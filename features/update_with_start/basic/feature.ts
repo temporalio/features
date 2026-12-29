@@ -33,7 +33,7 @@ export async function workflow(initial: string): Promise<string> {
           });
         }
       },
-    }
+    },
   );
 
   wf.setHandler(finishSignal, () => {
@@ -95,7 +95,7 @@ export const feature = new Feature({
         args: [10],
         startWorkflowOperation: startOpFail,
       }),
-      WorkflowExecutionAlreadyStartedError
+      WorkflowExecutionAlreadyStartedError,
     );
     await assert.rejects(startOpFail.workflowHandle(), WorkflowExecutionAlreadyStartedError);
 
@@ -131,7 +131,7 @@ export const feature = new Feature({
         args: [-1],
         startWorkflowOperation: startOpReject,
       }),
-      WorkflowUpdateFailedError
+      WorkflowUpdateFailedError,
     );
 
     const rejectRun = await startOpReject.workflowHandle();

@@ -10,9 +10,9 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   summary_dir=$(mktemp -d)
   summary_file=$summary_dir/summary.md
   touch "$summary_file"
-  chmod a+rw "$summary_file"
+  chmod 0666 "$summary_file"
   trap 'cat "$summary_file" >> "$GITHUB_STEP_SUMMARY" || true; rm -f "$summary_file"; rmdir "$summary_dir"' EXIT
-  summary_args=(-v "$summary_file:/tmp/feature-summary.md" -e GITHUB_STEP_SUMMARY=/tmp/feature-summary.md)
+  summary_args=(-v "$summary_file:/feature-summary.md" -e GITHUB_STEP_SUMMARY=/feature-summary.md)
 fi
 
 version_label='{{index .Config.Labels "io.temporal.sdk.version"}}'

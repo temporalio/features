@@ -70,6 +70,7 @@ public class PreparedFeature {
           serialization_context.local_activity_payloads.feature.Impl.class,
           serialization_context.workflow_payloads.feature.Impl.class,
           signal.external.feature.Impl.class,
+          update.across_reset.feature.Impl.class,
           update.activities.feature.Impl.class,
           update.async_accepted.feature.Impl.class,
           update.deduplication.feature.Impl.class,

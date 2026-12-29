@@ -19,9 +19,8 @@ on:
         type: string
         default: 'main'
       log-artifact-name:
-        description: Name for the failure-log artifact; use a distinct name for each call in the same run
+        description: Override the job-specific failure-log artifact name; overrides must be unique in a run
         type: string
-        default: 'feature-test-logs-rs'
       docker-image-artifact-name:
         description: Optional server artifact containing temporal-server.tar and temporal-admin-tools.tar
         type: string
@@ -42,6 +41,17 @@ jobs:
       run:
         working-directory: ./features
     steps:
+      - name: Checkout feature CI helpers
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: features-ci-helpers
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/upload-feature-logs
+            .github/scripts/run-feature-container.sh
+
       - name: Checkout SDK features repo
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -126,10 +136,10 @@ jobs:
         if: failure() && inputs.docker-image-artifact-name
         continue-on-error: true
         run: docker compose -f dockerfiles/docker-compose.yml logs --no-color --timestamps > "$RUNNER_TEMP/feature-test-server.log" 2>&1
-      - uses: ./features/.github/actions/upload-feature-logs
+      - uses: ./features-ci-helpers/.github/actions/upload-feature-logs
         if: failure()
         with:
-          name: ${{ inputs.log-artifact-name }}
+          name: ${{ inputs.log-artifact-name || format('feature-test-logs-rs-{0}', job.check_run_id) }}
       - name: Show server logs
         if: always() && inputs.docker-image-artifact-name
         run: docker compose -f dockerfiles/docker-compose.yml logs

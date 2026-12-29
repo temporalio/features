@@ -19,9 +19,8 @@ on:
         type: string
         default: 'main'
       log-artifact-name:
-        description: Name for the failure-log artifact; use a distinct name for each call in the same run
+        description: Override the job-specific failure-log artifact name; overrides must be unique in a run
         type: string
-        default: 'feature-test-logs-cs'
       # If set, download the docker image for server from the provided artifact name
       docker-image-artifact-name:
         type: string
@@ -42,6 +41,17 @@ jobs:
       run:
         working-directory: ./features
     steps:
+      - name: Checkout feature CI helpers
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: features-ci-helpers
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/upload-feature-logs
+            .github/scripts/run-feature-container.sh
+
       - name: Print git info
         run: 'echo head_ref: "$GITHUB_HEAD_REF", ref: "$GITHUB_REF", dotnet sdk version: "$INPUT_VERSION"'
         working-directory: '.'
@@ -175,7 +185,7 @@ jobs:
         if: inputs.docker-image-artifact-name
         shell: bash
         run: |
-          bash .github/scripts/run-feature-container.sh compose features-tests-cs \
+          bash ../features-ci-helpers/.github/scripts/run-feature-container.sh compose features-tests-cs \
             2>&1 | tee "$RUNNER_TEMP/feature-test-run.log"
 
       - name: Capture server logs
@@ -183,10 +193,10 @@ jobs:
         continue-on-error: true
         run: docker compose -f ./dockerfiles/docker-compose.yml logs --no-color --timestamps > "$RUNNER_TEMP/feature-test-server.log" 2>&1
 
-      - uses: ./features/.github/actions/upload-feature-logs
+      - uses: ./features-ci-helpers/.github/actions/upload-feature-logs
         if: failure()
         with:
-          name: ${{ inputs.log-artifact-name }}
+          name: ${{ inputs.log-artifact-name || format('feature-test-logs-cs-{0}', job.check_run_id) }}
 
       - name: Show all container logs before teardown
         if: always() && inputs.docker-image-artifact-name

@@ -43,7 +43,7 @@ env:
 
 jobs:
   build:
-    name: Build (${{ matrix.arch }})
+    name: Build and test (${{ matrix.arch }})
     # Each platform builds and tests natively; the publish job joins them under one tag.
     strategy:
       matrix:
@@ -155,8 +155,12 @@ jobs:
         run: docker run --rm -i -v /tmp/temporal-certs:/certs "$FEATURES_TEST_IMAGE"
 
       - name: Test with Cloud
-        # Only supported in non-fork runs. One platform is enough to check the cloud connection.
-        if: ${{ matrix.arch == 'amd64' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == 'temporalio/features') && !inputs.skip-cloud }}
+        # GitHub withholds Actions secrets from fork and Dependabot PRs.
+        if: >-
+          ${{ matrix.arch == 'amd64' && !inputs.skip-cloud &&
+              github.event.pull_request.user.login != 'dependabot[bot]' &&
+              (github.event.pull_request.head.repo.full_name == '' ||
+               github.event.pull_request.head.repo.full_name == 'temporalio/features') }}
         run: |
           max_attempts=3
           attempt=0

@@ -156,15 +156,16 @@ type Runner struct {
 	log    log.Logger
 	config RunConfig
 	// Root of the features repo
-	rootDir           string
-	createTime        time.Time
-	program           sdkbuild.Program
-	crossPrograms     map[string]sdkbuild.Program
-	crossLanguage     bool
-	crossVersions     map[string]string
-	crossLanguages    []string
-	outcomes          Summary
-	pending           map[string]struct{}
+	rootDir        string
+	createTime     time.Time
+	program        sdkbuild.Program
+	crossPrograms  map[string]sdkbuild.Program
+	crossLanguage  bool
+	crossVersions  map[string]string
+	crossLanguages []string
+	outcomes       Summary
+	pending        map[string]struct{}
+	// Cache the installed version because printSummary runs after the temporary TypeScript program directory is removed.
 	resolvedTSVersion string
 	serverVersion     string
 }

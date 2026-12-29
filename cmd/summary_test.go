@@ -98,6 +98,16 @@ func TestRerunCommandExternalServer(t *testing.T) {
 	}
 }
 
+func TestTypeScriptRerunPreservesPreparedDir(t *testing.T) {
+	t.Setenv("TEMPORAL_FEATURES_SDK_VERSION", "")
+	r := NewRunner(RunConfig{PrepareConfig: PrepareConfig{Lang: "ts", DirName: "local-program"}})
+	r.resolvedTSVersion = "1.26.0"
+	want := "./temporal-features run --lang ts --prepared-dir local-program activity/test"
+	if got := r.rerunCommand("activity/test"); got != want {
+		t.Fatalf("rerun command = %q, want %q", got, want)
+	}
+}
+
 func TestTypeScriptSummaryVersionSurvivesCleanup(t *testing.T) {
 	t.Setenv("TEMPORAL_FEATURES_SDK_VERSION", "")
 	r := NewRunner(RunConfig{PrepareConfig: PrepareConfig{Lang: "ts"}})

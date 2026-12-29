@@ -228,6 +228,27 @@ func openSummary(uri string) (io.WriteCloser, error) {
 	}
 }
 
+type featureSummaryEntry struct {
+	Name    string `json:"name"`
+	Outcome string `json:"outcome"`
+	Message string `json:"message"`
+}
+
+func (e *featureSummaryEntry) writeOnReturn(summary io.Writer) {
+	p := recover()
+	if p != nil {
+		e.Outcome = FeatureFailed
+		e.Message = fmt.Sprint(p)
+	}
+	if summary != nil {
+		bytes, _ := json.Marshal(e)
+		fmt.Fprintln(summary, string(bytes))
+	}
+	if p != nil {
+		panic(p)
+	}
+}
+
 // Run runs all the given features.
 func (r *Runner) Run(ctx context.Context, run *Run) error {
 	// Run the features
@@ -260,20 +281,11 @@ func (r *Runner) Run(ctx context.Context, run *Run) error {
 			return fmt.Errorf("feature %v not found, did you add it to features.go?", runFeature.Dir)
 		}
 		err := func() error {
-			sumEntry := struct {
-				Name    string `json:"name"`
-				Outcome string `json:"outcome"`
-				Message string `json:"message"`
-			}{
+			sumEntry := featureSummaryEntry{
 				Name:    runFeature.SummaryName(),
 				Outcome: FeaturePassed,
 			}
-			defer func() {
-				if summary != nil {
-					bytes, _ := json.Marshal(sumEntry)
-					fmt.Fprintln(summary, string(bytes))
-				}
-			}()
+			defer sumEntry.writeOnReturn(summary)
 
 			if feature.SkipReason != "" {
 				sumEntry.Outcome = FeatureSkipped

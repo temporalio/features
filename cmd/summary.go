@@ -163,11 +163,10 @@ func (r *Runner) rerunCommand(feature string) string {
 		args = append(args, "run", "--lang", r.config.Lang)
 		if v := r.config.Version; v != "" {
 			args = append(args, "--version", v)
-		} else if v := r.sdkVersion(); (r.config.DirName != "" || r.config.Lang == "ts") &&
-			semver.IsValid("v"+strings.TrimPrefix(v, "v")) {
-			args = append(args, "--version", v)
 		} else if r.config.DirName != "" {
 			args = append(args, "--prepared-dir", r.config.DirName)
+		} else if v := r.sdkVersion(); r.config.Lang == "ts" && semver.IsValid("v"+strings.TrimPrefix(v, "v")) {
+			args = append(args, "--version", v)
 		}
 	}
 	if strings.HasPrefix(feature, "-") {

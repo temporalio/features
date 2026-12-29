@@ -1,9 +1,51 @@
 package cmd
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"reflect"
 	"testing"
 )
+
+func TestFeatureSummaryWriteOnReturn(t *testing.T) {
+	failure := errors.New("feature panic")
+	for _, tt := range []struct {
+		name  string
+		write bool
+		panic error
+		want  string
+	}{
+		{"pass", true, nil, `{"name":"test/feature","outcome":"PASSED","message":""}` + "\n"},
+		{"panic", true, failure, `{"name":"test/feature","outcome":"FAILED","message":"feature panic"}` + "\n"},
+		{"panic without summary", false, failure, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			var summary io.Writer
+			if tt.write {
+				summary = &out
+			}
+			entry := featureSummaryEntry{Name: "test/feature", Outcome: FeaturePassed}
+			gotPanic := func() (p any) {
+				defer func() { p = recover() }()
+				func() {
+					defer entry.writeOnReturn(summary)
+					if tt.panic != nil {
+						panic(tt.panic)
+					}
+				}()
+				return nil
+			}()
+			if gotPanic != tt.panic {
+				t.Fatalf("recovered panic = %v, want %v", gotPanic, tt.panic)
+			}
+			if got := out.String(); got != tt.want {
+				t.Errorf("summary = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestRunToArgsAndFromArgsRoundTrip(t *testing.T) {
 	run := Run{Features: []RunFeature{

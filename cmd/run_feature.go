@@ -27,6 +27,11 @@ func (r *Runner) GlobCrossLanguageFeatures(patterns []string) ([]*RunFeature, er
 }
 
 func (r *Runner) globFeatures(patterns []string, crossLanguage bool) ([]*RunFeature, error) {
+	goVersion := r.config.Version
+	if r.config.Lang == "go" && !strings.HasPrefix(goVersion, "v") && semver.IsValid("v"+goVersion) {
+		goVersion = "v" + goVersion
+	}
+
 	// Collect all feature dirs that have a lang entry
 	var features []*RunFeature
 	featuresDir := filepath.Join(r.rootDir, "features")
@@ -80,8 +85,8 @@ func (r *Runner) globFeatures(patterns []string, crossLanguage bool) ([]*RunFeat
 		}
 
 		// If there's a min version, check we're within it
-		if r.config.Lang == "go" && r.config.Version != "" && feature.Config.Go.MinVersion != "" {
-			if semver.Compare(r.config.Version, feature.Config.Go.MinVersion) < 0 {
+		if r.config.Lang == "go" && goVersion != "" && feature.Config.Go.MinVersion != "" {
+			if semver.Compare(goVersion, feature.Config.Go.MinVersion) < 0 {
 				r.log.Debug("Skipping feature because version too low", "Feature", feature.Dir,
 					"MinVersion", feature.Config.Go.MinVersion)
 				return nil

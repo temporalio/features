@@ -1,0 +1,23 @@
+name: Upload full feature test logs
+description: Upload feature test logs and link them from the job summary
+inputs:
+  name:
+    description: Artifact name
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Upload full feature test logs
+      id: upload
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ runner.temp }}/feature-test-*.log
+        if-no-files-found: ignore
+        retention-days: 14
+    - name: Link full feature test logs
+      if: steps.upload.outputs.artifact-url != ''
+      shell: bash
+      env:
+        ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+      run: echo "### [Download full feature test logs]($ARTIFACT_URL)" >> "$GITHUB_STEP_SUMMARY"

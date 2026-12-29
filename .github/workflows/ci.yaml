@@ -291,6 +291,7 @@ jobs:
           cache-bin: false
           workspaces: harness/rust
       - name: Run cross-language features
+        shell: bash
         env:
           CS_SDK_VERSION: ${{ needs.build-go.outputs.csharp_latest }}
           GO_SDK_VERSION: ${{ needs.build-go.outputs.go_latest }}
@@ -307,7 +308,12 @@ jobs:
             --sdk-version "py=$PY_SDK_VERSION" \
             --sdk-version "rb=$RB_SDK_VERSION" \
             --sdk-version "rs=$RS_SDK_VERSION" \
-            --sdk-version "ts=$TS_SDK_VERSION"
+            --sdk-version "ts=$TS_SDK_VERSION" 2>&1 | tee "$RUNNER_TEMP/feature-test-cross-language.log"
+
+      - uses: ./.github/actions/upload-feature-logs
+        if: failure()
+        with:
+          name: feature-test-logs-cross-language
 
   feature-tests-ts:
     permissions:

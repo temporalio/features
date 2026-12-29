@@ -1,13 +1,15 @@
 import argparse
 import asyncio
 import importlib
+import json
 import logging
 from pathlib import Path
 from typing import List, cast
+from urllib.parse import urlsplit
 
 from temporalio.service import TLSConfig
 
-from harness.python.feature import Runner, features
+from harness.python.feature import Runner, SkipFeatureException, features
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +29,7 @@ async def run():
     parser.add_argument("--log-level", help="Log level", default="WARNING")
     parser.add_argument("--role", choices=["client", "worker"])
     parser.add_argument("--http-proxy-url", help="HTTP proxy URL")
+    parser.add_argument("--summary-uri", help="Where to stream the test summary JSONL")
     parser.add_argument(
         "--tls-server-name", help="TLS server name to use for verification (optional)"
     )
@@ -67,7 +70,26 @@ async def run():
         for v in root_dir.glob("**/feature.py")
     )
 
-    # Run each feature
+    summary = None
+    if args.role is None and args.summary_uri:
+        uri = urlsplit(args.summary_uri)
+        if uri.scheme != "tcp" or not uri.hostname or not uri.port:
+            raise ValueError("Summary URI must be tcp://host:port")
+        _, summary = await asyncio.open_connection(uri.hostname, uri.port)
+    try:
+        await run_features(args, tls_config, rel_dirs, summary)
+    finally:
+        if summary is not None:
+            summary.close()
+            await summary.wait_closed()
+
+
+async def run_features(
+    args: argparse.Namespace,
+    tls_config: TLSConfig | None,
+    rel_dirs: list[str],
+    summary: asyncio.StreamWriter | None,
+) -> None:
     failed_features = []
     for rel_dir_and_task_queue in cast(List[str], args.features):
         # Features that request Nexus include a pre-created endpoint after the task queue.
@@ -78,15 +100,14 @@ async def run():
             )
         rel_dir, task_queue = pieces[:2]
         nexus_endpoint = pieces[2] if len(pieces) == 3 else None
-        if rel_dir not in rel_dirs:
-            raise ValueError(f"Cannot find feature file in {rel_dir}")
-        # Import
-        module = "features." + ".".join(rel_dir.split("/") + ["feature"])
-        importlib.import_module(module)
-        if rel_dir not in features:
-            raise ValueError(f"Cannot find registered feature for {rel_dir}")
-        # Run
+        outcome, message = "PASSED", ""
         try:
+            if rel_dir not in rel_dirs:
+                raise ValueError(f"Cannot find feature file in {rel_dir}")
+            module = "features." + ".".join(rel_dir.split("/") + ["feature"])
+            importlib.import_module(module)
+            if rel_dir not in features:
+                raise ValueError(f"Cannot find registered feature for {rel_dir}")
             await Runner(
                 address=args.server,
                 namespace=args.namespace,
@@ -97,9 +118,17 @@ async def run():
                 http_proxy_url=args.http_proxy_url if args.http_proxy_url else None,
                 role=args.role,
             ).run()
-        except Exception:
+        except SkipFeatureException as exc:
+            outcome, message = "SKIPPED", str(exc)
+            logger.info("Skipping feature %s because %s", rel_dir, exc)
+        except Exception as exc:
+            outcome, message = "FAILED", str(exc)
             logger.exception("Feature %s failed", rel_dir)
             failed_features.append(rel_dir)
+        if summary is not None:
+            entry = {"name": rel_dir, "outcome": outcome, "message": message}
+            summary.write((json.dumps(entry) + "\n").encode("utf-8"))
+            await summary.drain()
 
     if failed_features:
         raise RuntimeError(

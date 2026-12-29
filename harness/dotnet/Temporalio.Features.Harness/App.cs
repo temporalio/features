@@ -2,6 +2,8 @@ namespace Temporalio.Features.Harness;
 
 using System.CommandLine;
 using System.CommandLine.Invocation;
+using System.Net.Sockets;
+using System.Text.Json;
 using Temporalio.Client;
 
 /// <summary>
@@ -44,6 +46,10 @@ public static class App
         getDefaultValue: () => "all",
         description: "Run all, client, or worker portions of a feature");
 
+    private static readonly Option<string?> summaryUriOption = new(
+        name: "--summary-uri",
+        description: "Where to stream the test summary JSONL");
+
     private static readonly Argument<
         List<(string Dir, string TaskQueue, string? NexusEndpoint)>> featuresArgument = new(
         name: "features",
@@ -80,6 +86,7 @@ public static class App
         cmd.AddOption(httpProxyUrlOption);
         cmd.AddOption(tlsServerNameOption);
         cmd.AddOption(roleOption);
+        cmd.AddOption(summaryUriOption);
         cmd.AddArgument(featuresArgument);
         cmd.SetHandler(RunCommandAsync);
         return cmd;
@@ -132,15 +139,29 @@ public static class App
             };
 
         // Go over each feature, calling the runner for it
+        var summaryUri = ctx.ParseResult.GetValueForOption(summaryUriOption);
+        using var summaryClient = role == "all" && summaryUri != null ? new TcpClient() : null;
+        if (summaryClient != null && summaryUri != null)
+        {
+            var uri = new Uri(summaryUri);
+            if (uri.Scheme != "tcp" || string.IsNullOrEmpty(uri.Host) || uri.Port <= 0)
+            {
+                throw new ArgumentException("Summary URI must be tcp://host:port");
+            }
+            await summaryClient.ConnectAsync(uri.IdnHost, uri.Port, ctx.GetCancellationToken());
+        }
+        using var summary = summaryClient == null ? null : new StreamWriter(summaryClient.GetStream()) { AutoFlush = true };
         var failures = new List<string>();
         foreach (var (dir, taskQueue, nexusEndpoint) in
             ctx.ParseResult.GetValueForArgument(featuresArgument))
         {
-            var feature =
-                PreparedFeature.AllFeatures.SingleOrDefault(feature => feature.Dir == dir) ??
-                throw new InvalidOperationException($"Unable to find feature for dir {dir}");
+            var outcome = "PASSED";
+            var message = string.Empty;
             try
             {
+                var feature =
+                    PreparedFeature.AllFeatures.SingleOrDefault(feature => feature.Dir == dir) ??
+                    throw new InvalidOperationException($"Unable to find feature for dir {dir}");
                 await new Runner(
                     clientOptions,
                     taskQueue,
@@ -152,13 +173,20 @@ public static class App
             }
             catch (TestSkippedException e)
             {
-                logger.LogInformation("Feature {Feature} skipped: {Reason}", feature.Dir,
-                    e.Message);
+                outcome = "SKIPPED";
+                message = e.Message;
+                logger.LogInformation("Feature {Feature} skipped: {Reason}", dir, message);
             }
             catch (Exception e)
             {
-                logger.LogError(e, "Feature {Feature} failed", feature.Dir);
-                failures.Add(feature.Dir);
+                outcome = "FAILED";
+                message = e.Message;
+                logger.LogError(e, "Feature {Feature} failed", dir);
+                failures.Add(dir);
+            }
+            if (summary != null)
+            {
+                await summary.WriteLineAsync(JsonSerializer.Serialize(new { name = dir, outcome, message }));
             }
         }
 

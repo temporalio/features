@@ -131,6 +131,8 @@ export interface RunnerOptions {
   tlsConfig?: TLSConfig;
 }
 
+export class SkipFeatureError extends Error {}
+
 export class Runner<W extends Workflow, A extends UntypedActivities> {
   static async create(source: FeatureSource, options: RunnerOptions): Promise<Runner<Workflow, UntypedActivities>> {
     // Load the feature

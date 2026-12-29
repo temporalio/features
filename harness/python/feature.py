@@ -182,8 +182,6 @@ class Runner:
                 await self.check_result(handle)
 
             # TODO(cretz): History check
-        except SkipFeatureException as e:
-            logger.info("Skipping feature %s because %s", self.feature.rel_dir, e)
         finally:
             await self.stop_worker()
 

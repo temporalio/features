@@ -74,15 +74,15 @@ final class State
     }
 
     /**
-     * Iterate over all the Checks.
+     * Iterate over features with checks.
      *
-     * @return \Traversable<Feature, array{class-string, non-empty-string}>
+     * @return \Traversable<Feature>
      */
-    public function checks(): \Traversable
+    public function featuresWithChecks(): \Traversable
     {
         foreach ($this->features as $feature) {
-            foreach ($feature->checks as $check) {
-                yield $feature => $check;
+            if ($feature->checks !== []) {
+                yield $feature;
             }
         }
     }
@@ -122,6 +122,6 @@ final class State
 
     private function getFeature(\Harness\Input\Feature $feature): Feature
     {
-        return $this->features[$feature->namespace] ??= new Feature($feature->taskQueue);
+        return $this->features[$feature->namespace] ??= new Feature($feature->dir, $feature->taskQueue);
     }
 }

@@ -437,3 +437,31 @@ jobs:
       cs-ver: 'v${{ needs.build-go.outputs.csharp_latest }}'
       rb-ver: 'v${{ needs.build-go.outputs.ruby_latest }}'
       rs-ver: 'v${{ needs.build-go.outputs.rust_latest }}'
+
+  required-pr-checks:
+    name: Required PR Checks
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    needs:
+      - build-go
+      - build-ts
+      - build-python
+      - build-php
+      - build-java
+      - build-dotnet
+      - build-ruby
+      - build-rust
+      - test-cross-language
+      - test-ts
+      - test-go
+      - test-python
+      - test-php
+      - test-java
+      - test-dotnet
+      - test-ruby
+      - test-rust
+      - docker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if any check failed or was cancelled
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: exit 1

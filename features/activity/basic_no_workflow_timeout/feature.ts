@@ -10,7 +10,8 @@ const activitiesSched2Close = wf.proxyActivities<typeof activitiesImpl>({
 
 export async function workflow(): Promise<string> {
   await activitiesSched2Close.echo('hello');
-  return await activities.echo('hello');
+  await activities.echo('hello');
+  throw wf.ApplicationFailure.nonRetryable('deliberate failure to demonstrate CI summaries');
 }
 
 const activitiesImpl = {

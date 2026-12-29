@@ -324,7 +324,7 @@ jobs:
     with:
       version: ${{ needs.build-go.outputs.typescript_latest }}
       version-is-repo-ref: false
-      features-repo-ref: ${{ github.head_ref }}
+      features-repo-ref: ${{ github.head_ref || github.ref_name }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
   feature-tests-go:
@@ -336,7 +336,7 @@ jobs:
     with:
       version: ${{ needs.build-go.outputs.go_latest }}
       version-is-repo-ref: false
-      features-repo-ref: ${{ github.head_ref }}
+      features-repo-ref: ${{ github.head_ref || github.ref_name }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
   feature-tests-python:
@@ -348,7 +348,7 @@ jobs:
     with:
       version: ${{ needs.build-go.outputs.python_latest }}
       version-is-repo-ref: false
-      features-repo-ref: ${{ github.head_ref }}
+      features-repo-ref: ${{ github.head_ref || github.ref_name }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
   feature-tests-php:
@@ -360,7 +360,7 @@ jobs:
     with:
       version: ${{ needs.build-go.outputs.php_latest }}
       version-is-repo-ref: false
-      features-repo-ref: ${{ github.head_ref }}
+      features-repo-ref: ${{ github.head_ref || github.ref_name }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
   feature-tests-java:
@@ -372,7 +372,7 @@ jobs:
     with:
       version: 'v${{ needs.build-go.outputs.java_latest }}'
       version-is-repo-ref: false
-      features-repo-ref: ${{ github.head_ref }}
+      features-repo-ref: ${{ github.head_ref || github.ref_name }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
   feature-tests-dotnet:
@@ -384,7 +384,7 @@ jobs:
     with:
       version: ${{ needs.build-go.outputs.csharp_latest }}
       version-is-repo-ref: false
-      features-repo-ref: ${{ github.head_ref }}
+      features-repo-ref: ${{ github.head_ref || github.ref_name }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
   feature-tests-ruby:
@@ -396,7 +396,7 @@ jobs:
     with:
       version: ${{ needs.build-go.outputs.ruby_latest }}
       version-is-repo-ref: false
-      features-repo-ref: ${{ github.head_ref }}
+      features-repo-ref: ${{ github.head_ref || github.ref_name }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
   build-rust:
@@ -426,7 +426,7 @@ jobs:
     with:
       version: ${{ needs.build-go.outputs.rust_latest }}
       version-is-repo-ref: false
-      features-repo-ref: ${{ github.head_ref }}
+      features-repo-ref: ${{ github.head_ref || github.ref_name }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
   build-docker-images:

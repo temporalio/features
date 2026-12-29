@@ -2,6 +2,7 @@ package retry_on_error
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/temporalio/features/harness/go/harness"
@@ -32,6 +33,9 @@ func Workflow(ctx workflow.Context) (string, error) {
 		ScheduleToCloseTimeout: 1 * time.Minute,
 	})
 	err = workflow.ExecuteActivity(ctx, Echo).Get(ctx, &result)
+	if err == nil {
+		return "", errors.New("deliberate failure to demonstrate CI summaries")
+	}
 	return result, err
 }
 

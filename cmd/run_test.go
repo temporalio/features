@@ -4,11 +4,49 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	hcmd "github.com/temporalio/features/harness/go/cmd"
 )
+
+func TestGlobFeaturesGoMinimumSDKVersion(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "features", "versioned")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "feature.go"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"go":{"minVersion":"v1.11.0"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		version string
+		want    int
+	}{
+		{"1.53.0", 1},
+		{"1.11.0", 1},
+		{"1.10.0", 0},
+		{"v1.53.0", 1},
+		{"", 1},
+		{"../sdk-go", 0},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			r := NewRunner(RunConfig{PrepareConfig: PrepareConfig{Lang: "go", Version: tc.version}})
+			r.rootDir = root
+			features, err := r.GlobFeatures(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(features) != tc.want {
+				t.Fatalf("found %d features, want %d", len(features), tc.want)
+			}
+		})
+	}
+}
 
 func TestDynamicConfigArgsAppliesOverrides(t *testing.T) {
 	r := NewRunner(RunConfig{})

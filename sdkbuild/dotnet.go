@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"io"
 )
 
 // BuildDotNetProgramOptions are options for BuildDotNetProgram.
@@ -27,6 +29,12 @@ type BuildDotNetProgramOptions struct {
 	// Required csproj content. This should not contain a dependency on Temporalio
 	// because this adds a package/project reference near the end.
 	CsprojContents string
+	// Optional build configuration (e.g., "Release", "Debug"). If empty,
+	// uses the .NET default (Debug).
+	Configuration string
+	// If present, custom writers that will capture stdout/stderr.
+	Stdout io.Writer
+	Stderr io.Writer
 }
 
 // DotNetProgram is a .NET-specific implementation of Program.
@@ -43,6 +51,8 @@ func BuildDotNetProgram(ctx context.Context, options BuildDotNetProgramOptions) 
 		return nil, fmt.Errorf("program contents required")
 	} else if options.CsprojContents == "" {
 		return nil, fmt.Errorf("csproj contents required")
+	} else if options.Configuration != "" && options.Configuration != "Debug" && options.Configuration != "Release" {
+		return nil, fmt.Errorf("configuration must be empty, \"Debug\", or \"Release\", got %q", options.Configuration)
 	}
 
 	// Create temp dir if needed that we will remove if creating is unsuccessful
@@ -75,9 +85,13 @@ func BuildDotNetProgram(ctx context.Context, options BuildDotNetProgramOptions) 
 			return nil, fmt.Errorf("cannot find version path of %v: %w", absCsproj, err)
 		}
 		// Need to build this csproj first
-		cmd := exec.CommandContext(ctx, "dotnet", "build", absCsproj)
+		csprojArgs := []string{"build", absCsproj}
+		if options.Configuration != "" {
+			csprojArgs = append(csprojArgs, "--configuration", options.Configuration)
+		}
+		cmd := exec.CommandContext(ctx, "dotnet", csprojArgs...)
 		cmd.Dir = dir
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		setupCommandIO(cmd, options.Stdout, options.Stderr)
 		if err := cmd.Run(); err != nil {
 			return nil, fmt.Errorf("failed dotnet build of csproj in version: %w", err)
 		}
@@ -96,14 +110,22 @@ func BuildDotNetProgram(ctx context.Context, options BuildDotNetProgramOptions) 
 		return nil, fmt.Errorf("failed writing Program.cs: %w", err)
 	}
 
-	// Build it into build folder
-	cmdArgs := []string{"build", "--output", "build"}
+	// Publish (not "build --output") into the build folder. Build's --output
+	// applies to referenced projects too, so they overwrite each other's
+	// outputs (e.g. Temporalio.dll for different target frameworks). Publish
+	// only copies this program's resolved dependencies. Publish defaults to
+	// Release, so default to Debug like build.
+	configuration := options.Configuration
+	if configuration == "" {
+		configuration = "Debug"
+	}
+	cmdArgs := []string{"publish", "--output", "build", "--configuration", configuration}
 	if versionArg != "" {
 		cmdArgs = append(cmdArgs, versionArg)
 	}
 	cmd := exec.CommandContext(ctx, "dotnet", cmdArgs...)
 	cmd.Dir = dir
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	setupCommandIO(cmd, options.Stdout, options.Stderr)
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("failed dotnet build: %w", err)
 	}
@@ -134,6 +156,6 @@ func (d *DotNetProgram) NewCommand(ctx context.Context, args ...string) (*exec.C
 	}
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Dir = d.dir
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	setupCommandIO(cmd, nil, nil)
 	return cmd, nil
 }

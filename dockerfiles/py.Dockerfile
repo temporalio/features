@@ -1,16 +1,14 @@
 # Build in a full featured container
-FROM python:3.11-bullseye as build
+FROM python:3.11-bookworm as build
 
 # Install protobuf compiler
 RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive \
+    && DEBIAN_FRONTEND=noninteractive \
     apt-get install --no-install-recommends --assume-yes \
-      protobuf-compiler=3.12.4* libprotobuf-dev=3.12.4*
+    protobuf-compiler=3.21.12* libprotobuf-dev=3.21.12*
 
 # Get go compiler
-ARG PLATFORM=amd64
-RUN wget -q https://go.dev/dl/go1.21.11.linux-${PLATFORM}.tar.gz \
-    && tar -C /usr/local -xzf go1.21.11.linux-${PLATFORM}.tar.gz
+COPY --from=golang:1.26.0-bookworm /usr/local/go /usr/local/go
 # Install Rust for compiling the core bridge - only required for installation from a repo but is cheap enough to install
 # in the "build" container (-y is for non-interactive install)
 # hadolint ignore=DL4006
@@ -28,12 +26,13 @@ COPY features ./features
 COPY harness ./harness
 COPY sdkbuild ./sdkbuild
 COPY cmd ./cmd
+COPY dockerfiles/dynamicconfig ./dockerfiles/dynamicconfig
 COPY go.mod go.sum main.go ./
 
 # Build the CLI
 RUN CGO_ENABLED=0 /usr/local/go/bin/go build -o temporal-features
 
-COPY uv.lock pyproject.toml ./
+COPY pyproject.toml ./
 
 ARG SDK_VERSION
 ARG SDK_REPO_URL
@@ -47,15 +46,18 @@ COPY ./${REPO_DIR_OR_PLACEHOLDER} ./${REPO_DIR_OR_PLACEHOLDER}
 RUN CGO_ENABLED=0 ./temporal-features prepare --lang py --dir prepared --version "$SDK_VERSION"
 
 # Copy the CLI and prepared feature to a smaller container for running
-FROM python:3.11-slim-bullseye
+FROM python:3.11-slim-bookworm
 
 COPY --from=build /app/temporal-features /app/temporal-features
+COPY --from=build /app/dockerfiles/dynamicconfig /app/dockerfiles/dynamicconfig
 COPY --from=build /app/features /app/features
 COPY --from=build /app/prepared /app/prepared
 COPY --from=build /app/harness/python /app/harness/python
 COPY --from=build /app/${REPO_DIR_OR_PLACEHOLDER} /app/${REPO_DIR_OR_PLACEHOLDER}
-COPY --from=build /app/uv.lock /app/pyproject.toml /app/
+COPY --from=build /app/pyproject.toml /app/
 COPY --from=build /bin/uv /bin/uvx /bin/
+
+ENV UV_NO_SYNC=1 UV_OFFLINE=1
 
 # Use entrypoint instead of command to "bake" the default command options
 ENTRYPOINT ["/app/temporal-features", "run", "--lang", "py", "--prepared-dir", "prepared"]

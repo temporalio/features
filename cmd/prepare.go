@@ -26,9 +26,10 @@ func prepareCmd() *cli.Command {
 
 // PrepareConfig is configuration for NewPreparer.
 type PrepareConfig struct {
-	DirName string
-	Lang    string
-	Version string
+	DirName       string
+	Lang          string
+	Version       string
+	crossLanguage bool
 }
 
 func (p *PrepareConfig) flags() []cli.Flag {
@@ -93,6 +94,10 @@ func (p *Preparer) Prepare(ctx context.Context) error {
 		_, err = p.BuildPythonProgram(ctx)
 	case "cs":
 		_, err = p.BuildDotNetProgram(ctx)
+	case "rb":
+		_, err = p.BuildRubyProgram(ctx)
+	case "rs":
+		_, err = p.BuildRustProgram(ctx)
 	default:
 		err = fmt.Errorf("unrecognized language")
 	}

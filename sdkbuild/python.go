@@ -3,6 +3,7 @@ package sdkbuild
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,9 +16,10 @@ type BuildPythonProgramOptions struct {
 	// Directory that will have a temporary directory created underneath. This
 	// should be a Poetry project with a pyproject.toml.
 	BaseDir string
-	// Required version. If it contains a slash it is assumed to be a path with
-	// a single wheel in the dist directory. Otherwise it is a specific version
-	// (with leading "v" is trimmed if present).
+	// If not set, no version constraint is applied and the package manager
+	// resolves to the latest release. If it contains a slash it is assumed
+	// to be a path with a single wheel in the dist directory. Otherwise it
+	// is a specific version (with leading "v" trimmed if present).
 	Version string
 	// If specified, takes precedence over Version. Is a PEP 508 requirement string, like
 	// `temporalio>=1.13.0,<2`.
@@ -28,6 +30,9 @@ type BuildPythonProgramOptions struct {
 	// If present, applied to build commands before run. May be called multiple
 	// times for a single build.
 	ApplyToCommand func(context.Context, *exec.Cmd) error
+	// If present, custom writers that will capture stdout/stderr.
+	Stdout io.Writer
+	Stderr io.Writer
 }
 
 // PythonProgram is a Python-specific implementation of Program.
@@ -43,8 +48,6 @@ var _ Program = (*PythonProgram)(nil)
 func BuildPythonProgram(ctx context.Context, options BuildPythonProgramOptions) (*PythonProgram, error) {
 	if options.BaseDir == "" {
 		return nil, fmt.Errorf("base dir required")
-	} else if options.Version == "" {
-		return nil, fmt.Errorf("version required")
 	} else if _, err := os.Stat(filepath.Join(options.BaseDir, "pyproject.toml")); err != nil {
 		return nil, fmt.Errorf("failed finding pyproject.toml in base dir: %w", err)
 	}
@@ -71,7 +74,7 @@ func BuildPythonProgram(ctx context.Context, options BuildPythonProgramOptions) 
 	executeCommand := func(name string, args ...string) error {
 		cmd := exec.CommandContext(ctx, name, args...)
 		cmd.Dir = dir
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		setupCommandIO(cmd, options.Stdout, options.Stderr)
 		if options.ApplyToCommand != nil {
 			if err := options.ApplyToCommand(ctx, cmd); err != nil {
 				return err
@@ -86,36 +89,59 @@ name = "python-program-` + filepath.Base(dir) + `"
 version = "0.1.0"
 description = "Temporal SDK Python Test"
 authors = [{ name = "Temporal Technologies Inc", email = "sdk@temporal.io" }]
-requires-python = "~=3.9"
+requires-python = "~=3.11.0"
 `
 	if err := os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte(pyProjectTOML), 0644); err != nil {
 		return nil, fmt.Errorf("failed writing pyproject.toml: %w", err)
 	}
 
+	requirement := "temporalio"
 	if options.VersionFromPyProj != "" {
-		executeCommand("uv", "add", options.VersionFromPyProj)
+		requirement = options.VersionFromPyProj
 	} else if strings.ContainsAny(options.Version, `/\`) {
 		// It's a path; install from wheel
-		wheel, err := getWheel(ctx, options.Version)
+		wheel, err := getWheel(ctx, options.Version, options.Stdout, options.Stderr)
 		if err != nil {
 			return nil, err
 		}
-		executeCommand("uv", "add", wheel)
-	} else {
-		executeCommand("uv", "add", fmt.Sprintf("temporalio==%s", strings.TrimPrefix(options.Version, "v")))
+		requirement = wheel
+	} else if options.Version != "" {
+		requirement = fmt.Sprintf("temporalio==%s", strings.TrimPrefix(options.Version, "v"))
+	}
+	err := executeCommand("uv", "add", requirement)
+	if err != nil {
+		// Stop before adding features, which could otherwise resolve its SDK dependency from PyPI.
+		return nil, fmt.Errorf("failed installing Python SDK %q: %w", requirement, err)
 	}
 	// Add the `features` python package
-	executeCommand("uv", "add", "--editable", "../")
+	if err := executeCommand("uv", "add", "--editable", "../"); err != nil {
+		return nil, fmt.Errorf("failed installing features: %w", err)
+	}
 
 	if err := executeCommand("uv", "sync"); err != nil {
 		return nil, fmt.Errorf("failed installing: %w", err)
+	}
+	// Install mypy for type checking
+	if err := executeCommand("uv", "add", "--dev", "mypy"); err != nil {
+		return nil, fmt.Errorf("failed installing mypy: %w", err)
+	}
+
+	// Create __init__.py files in feature directories to make them proper Python packages
+	if _, err := os.Stat(filepath.Join(dir, "../features")); err == nil {
+		if err := executeCommand("find", "../features", "-type", "d", "-exec", "touch", "{}/__init__.py", ";"); err != nil {
+			return nil, fmt.Errorf("failed creating __init__.py files: %w", err)
+		}
+
+		if err := executeCommand("uv", "run", "mypy", "--explicit-package-bases", "../features"); err != nil {
+			return nil, fmt.Errorf("failed type checking: %w", err)
+		}
 	}
 
 	success = true
 	return &PythonProgram{dir}, nil
 }
 
-func getWheel(ctx context.Context, version string) (string, error) {
+func getWheel(ctx context.Context, version string, stdout, stderr io.Writer) (string, error) {
 	// We expect a dist/ directory with a single whl file present
 	sdkPath, err := filepath.Abs(version)
 	if err != nil {
@@ -132,13 +158,13 @@ getWheels:
 		// Try to build the project
 		cmd := exec.CommandContext(ctx, "uv", "sync")
 		cmd.Dir = sdkPath
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		setupCommandIO(cmd, stdout, stderr)
 		if err := cmd.Run(); err != nil {
 			return "", fmt.Errorf("problem installing deps when building sdk by path: %w", err)
 		}
 		cmd = exec.CommandContext(ctx, "uv", "build")
 		cmd.Dir = sdkPath
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		setupCommandIO(cmd, stdout, stderr)
 		if err := cmd.Run(); err != nil {
 			return "", fmt.Errorf("problem building sdk by path: %w", err)
 		}
@@ -175,12 +201,18 @@ func PythonProgramFromDir(dir string) (*PythonProgram, error) {
 // Dir is the directory to run in.
 func (p *PythonProgram) Dir() string { return p.dir }
 
-// NewCommand makes a new Poetry command. The first argument needs to be the
+// NewCommand runs the prepared interpreter directly so cancellation owns the
+// Python process, rather than leaving it behind an exited package-manager wrapper.
+// The first argument needs to be the
 // name of the module.
 func (p *PythonProgram) NewCommand(ctx context.Context, args ...string) (*exec.Cmd, error) {
-	args = append([]string{"run", "python", "-m"}, args...)
-	cmd := exec.CommandContext(ctx, "uv", args...)
+	python := filepath.Join(p.dir, ".venv", "bin", "python")
+	if runtime.GOOS == "windows" {
+		python = filepath.Join(p.dir, ".venv", "Scripts", "python.exe")
+	}
+	args = append([]string{"-m"}, args...)
+	cmd := exec.CommandContext(ctx, python, args...)
 	cmd.Dir = p.dir
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	setupCommandIO(cmd, nil, nil)
 	return cmd, nil
 }

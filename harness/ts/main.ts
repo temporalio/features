@@ -1,10 +1,10 @@
-import { FeatureSource, Runner } from './harness';
-import { Runtime, DefaultLogger } from '@temporalio/worker';
-import pkg from '@temporalio/worker/lib/pkg';
-import { Command } from 'commander';
 import * as path from 'path';
-import { TLSConfig } from '@temporalio/client';
 import * as fs from 'fs';
+import { Command } from 'commander';
+import { Runtime, DefaultLogger } from '@temporalio/worker';
+import pkg from '@temporalio/worker/internal/pkg';
+import { TLSConfig } from '@temporalio/client';
+import { FeatureSource, Runner } from './harness';
 
 async function run() {
   const program = new Command();
@@ -13,7 +13,10 @@ async function run() {
     .requiredOption('--namespace <namespace>', 'The namespace to use')
     .option('--client-cert-path <clientCertPath>', 'Path to a client certificate for TLS')
     .option('--client-key-path <clientKeyPath>', 'Path to a client key for TLS')
+    .option('--ca-cert-path <caCertPath>', 'Path to a CA certificate for server verification')
     .option('--http-proxy-url <httpProxyUrl>', 'HTTP proxy URL')
+    .option('--tls-server-name <tlsServerName>', 'TLS server name to use for verification')
+    .option('--role <role>', 'Run all, client, or worker portions of a feature', 'all')
     .argument('<features...>', 'Features as dir + ":" + task queue');
 
   const opts = program.parse(process.argv).opts<{
@@ -21,10 +24,16 @@ async function run() {
     namespace: string;
     clientCertPath: string;
     clientKeyPath: string;
+    caCertPath: string;
     httpProxyUrl: string;
+    tlsServerName: string;
+    role: 'all' | 'client' | 'worker';
     featureAndTaskQueues: string[];
   }>();
   opts.featureAndTaskQueues = program.args;
+  if (!['all', 'client', 'worker'].includes(opts.role)) {
+    throw new Error('--role must be all, client, or worker');
+  }
 
   console.log('Running TypeScript SDK version ' + pkg.version, 'against', opts.server);
 
@@ -40,13 +49,20 @@ async function run() {
     if (!opts.clientKeyPath) {
       throw new Error('Client cert path specified but no key path!');
     }
-    const crt = fs.readFileSync(opts.clientCertPath);
-    const key = fs.readFileSync(opts.clientKeyPath);
-    tlsConfig = {};
-    tlsConfig.clientCertPair = {
-      crt,
-      key,
+    const crt = new Uint8Array(fs.readFileSync(opts.clientCertPath));
+    const key = new Uint8Array(fs.readFileSync(opts.clientKeyPath));
+    tlsConfig = {
+      clientCertPair: {
+        crt,
+        key,
+      },
     };
+    if (opts.caCertPath) {
+      tlsConfig.serverRootCACertificate = new Uint8Array(fs.readFileSync(opts.caCertPath));
+    }
+    if (opts.tlsServerName) {
+      tlsConfig.serverNameOverride = opts.tlsServerName;
+    }
   } else if (opts.clientKeyPath && !opts.clientCertPath) {
     throw new Error('Client key path specified but no cert path!');
   }
@@ -76,6 +92,7 @@ async function run() {
         proxyUrl: opts.httpProxyUrl,
         taskQueue,
         tlsConfig,
+        role: opts.role,
       });
       await runner.run();
     } catch (err) {

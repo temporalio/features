@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+
 	"github.com/temporalio/features/harness/go/cmd"
 	"github.com/temporalio/features/sdkbuild"
 )
@@ -63,10 +64,21 @@ func (r *Runner) RunPhpExternal(ctx context.Context, run *cmd.Run) error {
 		}
 		args = append(args, "tls.key="+clientKeyPath)
 	}
+	if r.config.CACertPath != "" {
+		caCertPath, err := filepath.Abs(r.config.CACertPath)
+		if err != nil {
+			return err
+		}
+		args = append(args, "tls.ca-cert="+caCertPath)
+	}
+	if r.config.TLSServerName != "" {
+		args = append(args, "tls.server-name="+r.config.TLSServerName)
+	}
 
 	// Run
 	cmd, err := r.program.NewCommand(ctx, args...)
 	if err == nil {
+		applyNamespaceCapabilitiesEnv(cmd, r.config.NamespaceCapabilitiesJSON)
 		// r.log.Debug("Running PHP separately", "Args", cmd.Args)
 		err = cmd.Run()
 	}

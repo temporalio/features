@@ -1,16 +1,15 @@
 # Build in a full featured container
-FROM php:8.2-cli as build
+FROM php:8.2-cli-bookworm as build
 
 # Install protobuf compiler
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive \
     apt-get install --no-install-recommends --assume-yes \
-      protobuf-compiler=3.* libprotobuf-dev=3.* wget=* git=*
+      protobuf-compiler=3.* libprotobuf-dev=3.* wget=* git=* \
+ && docker-php-ext-install sockets
 
 # Get go compiler
-ARG PLATFORM=amd64
-RUN wget -q https://go.dev/dl/go1.22.5.linux-${PLATFORM}.tar.gz \
-    && tar -C /usr/local -xzf go1.22.5.linux-${PLATFORM}.tar.gz
+COPY --from=golang:1.26.0-bookworm /usr/local/go /usr/local/go
 
 # Install composer
 COPY --from=composer:2.3 /usr/bin/composer /usr/bin/composer
@@ -41,6 +40,8 @@ RUN CGO_ENABLED=0 ./temporal-features prepare --lang php --dir prepared --versio
 
 # Copy the CLI and prepared feature to a smaller container for running
 FROM spiralscout/php-grpc:8.2
+
+RUN pecl install -f protobuf-5.36.2
 
 COPY --from=build /app/dockerfiles/dynamicconfig /app/dockerfiles/dynamicconfig
 COPY --from=build /app/temporal-features /app/temporal-features

@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { promises as fs } from 'fs';
+import { setTimeout } from 'timers/promises';
+import * as path from 'path';
 import {
   Connection,
   Client,
@@ -7,17 +10,27 @@ import {
   WorkflowStartOptions,
   TLSConfig,
   ConnectionOptions,
+  ClientOptions,
 } from '@temporalio/client';
 import * as proto from '@temporalio/proto';
 import { DataConverter, UntypedActivities, Workflow, WorkflowResultType } from '@temporalio/common';
-import { Worker, WorkerOptions, NativeConnection, NativeConnectionOptions } from '@temporalio/worker';
-import { promises as fs } from 'fs';
-import * as path from 'path';
+import {
+  IllegalStateError,
+  Worker,
+  WorkerOptions,
+  NativeConnection,
+  NativeConnectionOptions,
+} from '@temporalio/worker';
 import { ConnectionInjectorInterceptor } from './activity-interceptors';
-import { setTimeout } from 'timers/promises';
+import type { ReplaceNested } from './type-helpers';
+
 export { getConnection, getClient, Context } from './activity-interceptors';
+export type { ReplaceNested };
 
 export interface FeatureOptions<W extends Workflow, A extends UntypedActivities> {
+  /** Additional client configuration, including client-side tracing plugins. */
+  clientOptions?: Partial<ClientOptions>;
+
   /**
    * Workflow to execute. This defaults to `import(workflowsPath).workflow` if
    * unset.
@@ -101,16 +114,16 @@ export class FeatureSource {
   constructor(
     // Relative to features/ root _and_ uses / for platform independence
     readonly relDir: string,
-    readonly absDir: string
+    readonly absDir: string,
   ) {}
 
-  loadFeature<W extends Workflow, A extends UntypedActivities>(): Feature<W, A> {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    return require(path.join(this.absDir, 'feature.js')).feature;
+  async loadFeature<W extends Workflow, A extends UntypedActivities>(): Promise<Feature<W, A>> {
+    return (await import(path.join(this.absDir, 'feature.js'))).feature;
   }
 }
 
 export interface RunnerOptions {
+  role?: 'all' | 'client' | 'worker';
   address: string;
   namespace: string;
   proxyUrl?: string;
@@ -121,7 +134,7 @@ export interface RunnerOptions {
 export class Runner<W extends Workflow, A extends UntypedActivities> {
   static async create(source: FeatureSource, options: RunnerOptions): Promise<Runner<Workflow, UntypedActivities>> {
     // Load the feature
-    const feature = source.loadFeature();
+    const feature = await source.loadFeature();
 
     // Connect to client
     const connectionOpts: ConnectionOptions = {
@@ -133,6 +146,7 @@ export class Runner<W extends Workflow, A extends UntypedActivities> {
       connection,
       namespace: options.namespace,
       dataConverter: feature.options.dataConverter,
+      ...feature.options.clientOptions,
     });
 
     // Create a connection for the Worker
@@ -171,9 +185,9 @@ export class Runner<W extends Workflow, A extends UntypedActivities> {
       },
       ...feature.options.workerOptions,
     };
-    const worker = await Worker.create(workerOpts);
+    const worker = options.role === 'client' ? undefined : await Worker.create(workerOpts);
     const workerRunPromise = (async () => {
-      await worker.run();
+      if (worker) await worker.run();
     })();
     return new Runner(
       source,
@@ -185,7 +199,7 @@ export class Runner<W extends Workflow, A extends UntypedActivities> {
       nativeConnectionOpts,
       worker,
       workerOpts,
-      workerRunPromise
+      workerRunPromise,
     );
   }
 
@@ -197,12 +211,19 @@ export class Runner<W extends Workflow, A extends UntypedActivities> {
     readonly connectionOpts: ConnectionOptions,
     readonly nativeConnection: NativeConnection,
     readonly nativeConnectionOpts: NativeConnectionOptions,
-    private _worker: Worker,
+    private _worker: Worker | undefined,
     readonly workerOpts: WorkerOptions,
-    private _workerRunPromise: Promise<void>
+    private _workerRunPromise: Promise<void>,
   ) {}
 
   async run(): Promise<void> {
+    if (this.options.role === 'worker') {
+      console.log('FEATURE_WORKER_READY');
+      return await this._workerRunPromise;
+    }
+    if (this.options.role === 'client') {
+      return await this.runWorkflow();
+    }
     if (this.feature.options.alternateRun) {
       return await this.feature.options.alternateRun(this);
     } else {
@@ -245,6 +266,7 @@ export class Runner<W extends Workflow, A extends UntypedActivities> {
   }
 
   get worker(): Worker {
+    if (!this._worker) throw new IllegalStateError('Worker not started in client-only mode');
     return this._worker;
   }
 
@@ -255,7 +277,7 @@ export class Runner<W extends Workflow, A extends UntypedActivities> {
   async restartWorker(): Promise<void> {
     this._worker = await Worker.create(this.workerOpts);
     this._workerRunPromise = (async () => {
-      await this._worker.run();
+      await this.worker.run();
     })();
   }
 
@@ -274,13 +296,19 @@ export class Runner<W extends Workflow, A extends UntypedActivities> {
   }
 
   async waitForRunResult<W extends Workflow>(
-    run: WorkflowHandleWithFirstExecutionRunId<W>
+    run: WorkflowHandleWithFirstExecutionRunId<W>,
   ): Promise<WorkflowResultType<W>> {
     return await run.result();
   }
 
   async close(): Promise<void> {
-    this._worker.shutdown();
+    try {
+      this._worker?.shutdown();
+    } catch (err) {
+      if (!(err instanceof IllegalStateError && err.message.includes('Not running'))) {
+        throw err;
+      }
+    }
     try {
       await this._workerRunPromise;
     } finally {
@@ -309,7 +337,7 @@ export class Runner<W extends Workflow, A extends UntypedActivities> {
   async getWorkflowResultPayload(handle: WorkflowHandle): Promise<proto.temporal.api.common.v1.IPayload | void> {
     const events = await this.getHistoryEvents(handle);
     const completedEvent = events.find(
-      ({ workflowExecutionCompletedEventAttributes }) => !!workflowExecutionCompletedEventAttributes
+      ({ workflowExecutionCompletedEventAttributes }) => !!workflowExecutionCompletedEventAttributes,
     );
     return completedEvent?.workflowExecutionCompletedEventAttributes?.result?.payloads?.[0];
   }
@@ -317,7 +345,7 @@ export class Runner<W extends Workflow, A extends UntypedActivities> {
   async getWorkflowArgumentPayload(handle: WorkflowHandle): Promise<proto.temporal.api.common.v1.IPayload | void> {
     const events = await this.getHistoryEvents(handle);
     const startedEvent = events.find(
-      ({ workflowExecutionStartedEventAttributes }) => !!workflowExecutionStartedEventAttributes
+      ({ workflowExecutionStartedEventAttributes }) => !!workflowExecutionStartedEventAttributes,
     );
     return startedEvent?.workflowExecutionStartedEventAttributes?.input?.payloads?.[0];
   }
@@ -331,4 +359,24 @@ export async function retry(fn: () => Promise<boolean>, retries = 3, duration = 
     await setTimeout(duration);
   }
   return false;
+}
+
+export async function waitForEvent(
+  getEvents: () => Promise<proto.temporal.api.history.v1.IHistoryEvent[]>,
+  predicate: (event: proto.temporal.api.history.v1.IHistoryEvent) => boolean,
+  timeout = 30000,
+  pollInterval = 100,
+): Promise<proto.temporal.api.history.v1.IHistoryEvent> {
+  const start = Date.now();
+
+  while (Date.now() - start < timeout) {
+    const events = await getEvents();
+    const event = events.find(predicate);
+    if (event) {
+      return event;
+    }
+    await setTimeout(pollInterval);
+  }
+
+  throw new Error(`Event not found within ${timeout}ms`);
 }

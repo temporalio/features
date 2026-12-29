@@ -1,19 +1,13 @@
-# While reading this file you might be wondering, hmmm.. this looks a lot like go.Dockerfile, well.. it does!
-# The author (git blame to reveal) prefers some copying over templating the Dockerfiles.
-
 # Build in a full featured container
-FROM node:16 as build
+FROM node:22-bookworm AS build
 
-# Install protobuf compiler
 RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive \
+  && DEBIAN_FRONTEND=noninteractive \
     apt-get install --no-install-recommends --assume-yes \
-      protobuf-compiler=3.6.1.3-2* libprotobuf-dev=3.6.1.3-2*
+      protobuf-compiler=3.21.12* libprotobuf-dev=3.21.12*
 
 # Get go compiler
-ARG PLATFORM=amd64
-RUN wget -q https://go.dev/dl/go1.21.11.linux-${PLATFORM}.tar.gz \
-    && tar -C /usr/local -xzf go1.21.11.linux-${PLATFORM}.tar.gz
+COPY --from=golang:1.26.0-bookworm /usr/local/go /usr/local/go
 # Install Rust for compiling the core bridge - only required for installation from a repo but is cheap enough to install
 # in the "build" container (-y is for non-interactive install)
 # hadolint ignore=DL4006
@@ -28,6 +22,7 @@ COPY features ./features
 COPY harness ./harness
 COPY sdkbuild ./sdkbuild
 COPY cmd ./cmd
+COPY dockerfiles/dynamicconfig ./dockerfiles/dynamicconfig
 COPY go.mod go.sum main.go ./
 
 # Build the CLI
@@ -44,15 +39,16 @@ COPY ./${REPO_DIR_OR_PLACEHOLDER} ./${REPO_DIR_OR_PLACEHOLDER}
 # Prepare the feature for running
 RUN CGO_ENABLED=0 ./temporal-features prepare --lang ts --dir prepared --version "$SDK_VERSION"
 
+################################################################################
+
 # Copy the CLI and prepared feature to a distroless "run" container
-FROM gcr.io/distroless/nodejs:16
+FROM node:22-bookworm
 
 COPY --from=build /app/temporal-features /app/temporal-features
+COPY --from=build /app/dockerfiles/dynamicconfig /app/dockerfiles/dynamicconfig
 COPY --from=build /app/features /app/features
 COPY --from=build /app/prepared /app/prepared
 COPY --from=build /app/${REPO_DIR_OR_PLACEHOLDER} /app/${REPO_DIR_OR_PLACEHOLDER}
 
-# Node is installed here 👇 in distroless
-ENV PATH="/nodejs/bin"
 # Use entrypoint instead of command to "bake" the default command options
 ENTRYPOINT ["/app/temporal-features", "run", "--lang", "ts", "--prepared-dir", "prepared"]

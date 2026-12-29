@@ -31,6 +31,9 @@ func runCmd() *cli.Command {
 		Usage: "run a test or set of tests for Go",
 		Flags: config.flags(),
 		Action: func(ctx *cli.Context) error {
+			if config.Role != "" && config.Role != "client" && config.Role != "worker" {
+				return fmt.Errorf("role must be client or worker")
+			}
 			var run Run
 			if err := run.FromArgs(ctx.Args().Slice()); err != nil {
 				return err
@@ -50,6 +53,9 @@ func (r *Run) ToArgs() []string {
 	ret := make([]string, len(r.Features))
 	for i, feature := range r.Features {
 		ret[i] = feature.Dir + ":" + feature.TaskQueue
+		if feature.NexusEndpoint != "" {
+			ret[i] += ":" + feature.NexusEndpoint
+		}
 	}
 	return ret
 }
@@ -57,28 +63,68 @@ func (r *Run) ToArgs() []string {
 // FromArgs converts the given arguments to features to run.
 func (r *Run) FromArgs(args []string) error {
 	for _, arg := range args {
-		colonIndex := strings.Index(arg, ":")
-		if colonIndex == -1 {
-			return fmt.Errorf("feature %v missing task queue", arg)
+		feature, err := parseRunFeature(arg)
+		if err != nil {
+			return fmt.Errorf("parsing argument %q: %w", arg, err)
 		}
-		r.Features = append(r.Features, RunFeature{Dir: arg[:colonIndex], TaskQueue: arg[colonIndex+1:]})
+		r.Features = append(r.Features, feature)
 	}
 	return nil
+}
+
+func parseRunFeature(arg string) (RunFeature, error) {
+	pieces := strings.SplitN(arg, ":", 3)
+	if len(pieces) < 2 {
+		return RunFeature{}, fmt.Errorf("missing task queue")
+	}
+	feature := RunFeature{Dir: pieces[0], TaskQueue: pieces[1]}
+	if len(pieces) == 3 {
+		feature.NexusEndpoint = pieces[2]
+	}
+	return feature, nil
 }
 
 // RunFeature is a feature to run.
 type RunFeature struct {
 	Dir       string
 	TaskQueue string
-	Config    RunFeatureConfig
+	// NexusEndpoint is the pre-created Nexus endpoint name targeting this feature's namespace
+	// and task queue. The top-level runner sets it when the feature requests an endpoint.
+	NexusEndpoint string
+	Config        RunFeatureConfig
+	VariantName   string
 }
 
-// RunFeatureConfig is config from .config.json.
+func (r RunFeature) SummaryName() string {
+	if r.VariantName == "" {
+		return r.Dir
+	}
+	return r.Dir + "#" + r.VariantName
+}
+
+// RunFeatureConfig is config from config.json.
 type RunFeatureConfig struct {
+	CrossLanguage            bool               `json:"crossLanguage"`
 	NoWorkflow               bool               `json:"noWorkflow"`
+	NeedsNexusEndpoint       bool               `json:"needsNexusEndpoint"`
 	Go                       RunFeatureConfigGo `json:"go"`
 	ExpectUnauthedProxyCount int                `json:"expectUnauthedProxyCount"`
 	ExpectAuthedProxyCount   int                `json:"expectAuthedProxyCount"`
+	RunVariants              []RunVariantConfig `json:"runVariants"`
+}
+
+// RunVariantConfig describes one named way to run a feature. Variants are
+// expanded by the top-level runner, not by language harnesses directly.
+type RunVariantConfig struct {
+	// Name is included in logs and summary output as feature/path#name.
+	Name string `json:"name"`
+	// DynamicConfig is merged over the default dynamic config when starting the
+	// embedded dev server for this variant.
+	DynamicConfig map[string]any `json:"dynamicConfig"`
+	// ExpectNamespaceCapabilities asserts namespace capability values after the
+	// variant's server has started and before the feature runs. Keys must match
+	// DescribeNamespace capability field names.
+	ExpectNamespaceCapabilities map[string]bool `json:"expectNamespaceCapabilities"`
 }
 
 // RunFeatureConfigGo is go-specific configuration in the JSON file.
@@ -88,16 +134,22 @@ type RunFeatureConfigGo struct {
 
 // RunConfig is configuration for NewRunner.
 type RunConfig struct {
+	Role           string
 	Server         string
 	Namespace      string
 	ClientCertPath string
 	ClientKeyPath  string
+	CACertPath     string
 	SummaryURI     string
 	HTTPProxyURL   string
+	TLSServerName  string
 }
 
 func (r *RunConfig) flags() []cli.Flag {
 	return []cli.Flag{
+		&cli.StringFlag{
+			Name: "role", Destination: &r.Role,
+		},
 		&cli.StringFlag{
 			Name:        "server",
 			Usage:       "The host:port of the server (default is to create ephemeral in-memory server)",
@@ -119,6 +171,11 @@ func (r *RunConfig) flags() []cli.Flag {
 			Destination: &r.ClientKeyPath,
 		},
 		&cli.StringFlag{
+			Name:        "ca-cert-path",
+			Usage:       "Path of CA cert to use for server verification (optional)",
+			Destination: &r.CACertPath,
+		},
+		&cli.StringFlag{
 			Name:        "summary-uri",
 			Usage:       "where to stream the test summary JSONL",
 			Destination: &r.SummaryURI,
@@ -127,6 +184,11 @@ func (r *RunConfig) flags() []cli.Flag {
 			Name:        "http-proxy-url",
 			Usage:       "URL for an HTTP CONNECT proxy to the server",
 			Destination: &r.HTTPProxyURL,
+		},
+		&cli.StringFlag{
+			Name:        "tls-server-name",
+			Usage:       "TLS server name to use for verification (optional)",
+			Destination: &r.TLSServerName,
 		},
 	}
 }
@@ -173,11 +235,15 @@ func (r *Runner) Run(ctx context.Context, run *Run) error {
 	if len(run.Features) == 0 {
 		return fmt.Errorf("no features to run")
 	}
-	summary, err := openSummary(r.config.SummaryURI)
-	if err != nil {
-		return err
+	var summary io.WriteCloser
+	if r.config.Role == "" {
+		var err error
+		summary, err = openSummary(r.config.SummaryURI)
+		if err != nil {
+			return err
+		}
+		defer summary.Close()
 	}
-	defer summary.Close()
 	var failureCount int
 	failureSummary := ""
 	allFeatures := harness.RegisteredFeatures()
@@ -199,12 +265,14 @@ func (r *Runner) Run(ctx context.Context, run *Run) error {
 				Outcome string `json:"outcome"`
 				Message string `json:"message"`
 			}{
-				Name:    runFeature.Dir,
+				Name:    runFeature.SummaryName(),
 				Outcome: FeaturePassed,
 			}
 			defer func() {
-				bytes, _ := json.Marshal(sumEntry)
-				fmt.Fprintln(summary, string(bytes))
+				if summary != nil {
+					bytes, _ := json.Marshal(sumEntry)
+					fmt.Fprintln(summary, string(bytes))
+				}
 			}()
 
 			if feature.SkipReason != "" {
@@ -219,14 +287,22 @@ func (r *Runner) Run(ctx context.Context, run *Run) error {
 			}
 
 			runnerConfig := harness.RunnerConfig{
+				Role:           r.config.Role,
 				ServerHostPort: r.config.Server,
 				Namespace:      r.config.Namespace,
 				ClientCertPath: r.config.ClientCertPath,
 				ClientKeyPath:  r.config.ClientKeyPath,
+				CACertPath:     r.config.CACertPath,
 				TaskQueue:      runFeature.TaskQueue,
+				NexusEndpoint:  runFeature.NexusEndpoint,
 				Log:            r.log,
 				HTTPProxyURL:   r.config.HTTPProxyURL,
+				TLSServerName:  r.config.TLSServerName,
 			}
+			if runFeature.VariantName != "" {
+				r.log.Info("Running feature variant", "Feature", feature.Dir, "Variant", runFeature.VariantName)
+			}
+
 			err := r.runFeature(ctx, runnerConfig, feature)
 
 			if skip, reason := harness.IsSkipError(err); skip {
@@ -271,10 +347,10 @@ func (r *Runner) runFeature(
 	return runner.Run(ctx)
 }
 
-// LoadFromDir loads the .config.json from the directory if present and
+// LoadFromDir loads the config.json from the directory if present and
 // unmarshals into the config.
 func (r *RunFeatureConfig) LoadFromDir(dir string) error {
-	b, err := os.ReadFile(filepath.Join(dir, ".config.json"))
+	b, err := os.ReadFile(filepath.Join(dir, "config.json"))
 	if err != nil {
 		// We're ok w/ it not existing
 		if os.IsNotExist(err) {
@@ -283,5 +359,22 @@ func (r *RunFeatureConfig) LoadFromDir(dir string) error {
 	} else {
 		err = json.Unmarshal(b, r)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return r.Validate()
+}
+
+func (r *RunFeatureConfig) Validate() error {
+	seen := make(map[string]struct{}, len(r.RunVariants))
+	for _, variant := range r.RunVariants {
+		if variant.Name == "" {
+			return fmt.Errorf("runVariants entries must have a non-empty name")
+		}
+		if _, ok := seen[variant.Name]; ok {
+			return fmt.Errorf("duplicate run variant name %q", variant.Name)
+		}
+		seen[variant.Name] = struct{}{}
+	}
+	return nil
 }

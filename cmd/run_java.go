@@ -14,6 +14,10 @@ import (
 // root directory.
 func (p *Preparer) BuildJavaProgram(ctx context.Context, build bool) (sdkbuild.Program, error) {
 	p.log.Info("Building Java project", "DirName", p.config.DirName)
+	var modules []string
+	if p.config.crossLanguage {
+		modules = []string{"temporal-opentracing"}
+	}
 	prog, err := sdkbuild.BuildJavaProgram(ctx, sdkbuild.BuildJavaProgramOptions{
 		BaseDir:           p.rootDir,
 		DirName:           p.config.DirName,
@@ -21,6 +25,7 @@ func (p *Preparer) BuildJavaProgram(ctx context.Context, build bool) (sdkbuild.P
 		HarnessDependency: "io.temporal:features:0.1.0",
 		MainClass:         "io.temporal.sdkfeatures.Main",
 		Build:             build,
+		SDKModules:        modules,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed preparing: %w", err)
@@ -55,17 +60,28 @@ func (r *Runner) RunJavaExternal(ctx context.Context, run *cmd.Run) error {
 		}
 		args = append(args, "--client-key-path", clientKeyPath)
 	}
+	if r.config.CACertPath != "" {
+		caCertPath, err := filepath.Abs(r.config.CACertPath)
+		if err != nil {
+			return err
+		}
+		args = append(args, "--ca-cert-path", caCertPath)
+	}
 	if r.config.SummaryURI != "" {
 		args = append(args, "--summary-uri", r.config.SummaryURI)
 	}
 	if r.config.HTTPProxyURL != "" {
 		args = append(args, "--http-proxy-url", r.config.HTTPProxyURL)
 	}
+	if r.config.TLSServerName != "" {
+		args = append(args, "--tls-server-name", r.config.TLSServerName)
+	}
 	args = append(args, run.ToArgs()...)
 
 	// Run
 	cmd, err := r.program.NewCommand(ctx, args...)
 	if err == nil {
+		applyNamespaceCapabilitiesEnv(cmd, r.config.NamespaceCapabilitiesJSON)
 		r.log.Debug("Running Java separately", "Args", cmd.Args)
 		err = cmd.Run()
 	}

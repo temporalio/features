@@ -16,11 +16,11 @@ func (p *Preparer) BuildDotNetProgram(ctx context.Context) (sdkbuild.Program, er
 		BaseDir:         p.rootDir,
 		DirName:         p.config.DirName,
 		Version:         p.config.Version,
-		ProgramContents: `await Temporalio.Features.Harness.App.RunAsync(args);`,
+		ProgramContents: `return await Temporalio.Features.Harness.App.RunAsync(args);`,
 		CsprojContents: `<Project Sdk="Microsoft.NET.Sdk">
 			<PropertyGroup>
 				<OutputType>Exe</OutputType>
-				<TargetFramework>net8.0</TargetFramework>
+				<TargetFramework>net10.0</TargetFramework>
 			</PropertyGroup>
 			<ItemGroup>
 				<ProjectReference Include="..\dotnet.csproj" />
@@ -46,12 +46,19 @@ func (r *Runner) RunDotNetExternal(ctx context.Context, run *cmd.Run) error {
 	if r.config.ClientCertPath != "" {
 		args = append(args, "--client-cert-path", r.config.ClientCertPath, "--client-key-path", r.config.ClientKeyPath)
 	}
+	if r.config.CACertPath != "" {
+		args = append(args, "--ca-cert-path", r.config.CACertPath)
+	}
 	if r.config.HTTPProxyURL != "" {
 		args = append(args, "--http-proxy-url", r.config.HTTPProxyURL)
+	}
+	if r.config.TLSServerName != "" {
+		args = append(args, "--tls-server-name", r.config.TLSServerName)
 	}
 	args = append(args, run.ToArgs()...)
 	cmd, err := r.program.NewCommand(ctx, args...)
 	if err == nil {
+		applyNamespaceCapabilitiesEnv(cmd, r.config.NamespaceCapabilitiesJSON)
 		r.log.Debug("Running Go separately", "Args", cmd.Args)
 		err = cmd.Run()
 	}

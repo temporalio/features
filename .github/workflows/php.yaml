@@ -23,6 +23,10 @@ on:
         type: string
         required: false
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -33,19 +37,23 @@ jobs:
         working-directory: ./features
     steps:
       - name: Print git info
-        run: 'echo head_ref: "$GITHUB_HEAD_REF", ref: "$GITHUB_REF", PHP sdk version: ${{ inputs.version }}'
+        run: 'echo head_ref: "$GITHUB_HEAD_REF", ref: "$GITHUB_REF", PHP sdk version: "$INPUT_VERSION"'
         working-directory: '.'
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
 
       - name: Download docker artifacts
         if: ${{ inputs.docker-image-artifact-name }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: ${{ inputs.docker-image-artifact-name }}
           path: /tmp/server-docker
 
-      - name: Load server Docker image
+      - name: Load server Docker Images
         if: ${{ inputs.docker-image-artifact-name }}
-        run: docker load --input /tmp/server-docker/temporal-autosetup.tar
+        run: |
+          docker load --input /tmp/server-docker/temporal-server.tar
+          docker load --input /tmp/server-docker/temporal-admin-tools.tar
         working-directory: '.'
 
       - name: Override IMAGE_TAG environment variable
@@ -60,42 +68,68 @@ jobs:
         working-directory: '.'
 
       - name: Checkout SDK features repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           path: features
           repository: ${{ inputs.features-repo-path }}
           ref: ${{ inputs.features-repo-ref }}
 
-      - uses: actions/setup-go@v2
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6
         with:
           go-version: '^1.22'
       - name: Setup PHP 8.2
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@accd6127cb78bee3e8082180cb391013d204ef9f # v2
         with:
           php-version: 8.2
           tools: composer:v2
           extensions: dom, sockets, grpc, curl, protobuf
+
       - name: Start containerized server and dependencies
+        id: start-server
         if: inputs.docker-image-artifact-name
         run: |
           docker compose \
-            -f ./dockerfiles/docker-compose.for-server-image.yaml \
-            -f /tmp/server-docker/docker-compose.yml \
-            up -d temporal-server cassandra elasticsearch
+            -f ./dockerfiles/docker-compose.yml \
+            up -d cassandra elasticsearch temporal-admin-tools temporal-server temporal-create-namespace
+
+      - name: Show all container logs
+        if: always()
+        run: |
+          echo "=== All container logs ==="
+          docker compose \
+            -f ./dockerfiles/docker-compose.yml \
+            logs
+        working-directory: ./features
 
       - name: Run SDK-features tests directly
         if: inputs.docker-image-artifact-name == ''
-        run: go run . run --lang php ${{ inputs.docker-image-artifact-name && '--server localhost:7233 --namespace default' || ''}} --version "${{ inputs.version-is-repo-ref && '' || inputs.version }}"
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_VERSION_IS_REPO_REF: ${{ inputs.version-is-repo-ref }}
+        run: |
+          if [ "$INPUT_VERSION_IS_REPO_REF" = "true" ]; then
+            go run . run --lang php --version ""
+          else
+            go run . run --lang php --version "$INPUT_VERSION"
+          fi
 
       # Running the tests in their own step keeps the logs readable
       - name: Run containerized SDK-features tests
         if: inputs.docker-image-artifact-name
         run: |
           docker compose \
-            -f ./dockerfiles/docker-compose.for-server-image.yaml \
-            -f /tmp/server-docker/docker-compose.yml \
+            -f ./dockerfiles/docker-compose.yml \
             up --no-log-prefix --exit-code-from features-tests-php features-tests-php
+
+      - name: Show all container logs before teardown
+        if: always() && inputs.docker-image-artifact-name
+        run: |
+          echo "=== All container logs before teardown ==="
+          docker compose \
+            -f ./dockerfiles/docker-compose.yml \
+            logs
+        working-directory: ./features
 
       - name: Tear down docker compose
         if: inputs.docker-image-artifact-name && (success() || failure())
-        run: docker compose -f ./dockerfiles/docker-compose.for-server-image.yaml -f /tmp/server-docker/docker-compose.yml down -v
+        run: docker compose -f ./dockerfiles/docker-compose.yml down -v

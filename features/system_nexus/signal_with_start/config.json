@@ -1,0 +1,13 @@
+{
+  "go": {
+    "minVersion": "v1.51.0"
+  },
+  "runVariants": [
+    {
+      "name": "feature-enabled",
+      "dynamicConfig": {
+        "history.enableSignalWithStartFromWorkflow": true
+      }
+    }
+  ]
+}

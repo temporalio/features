@@ -21,10 +21,19 @@ async def run():
         "--client-cert-path", help="Path to a client certificate for TLS"
     )
     parser.add_argument("--client-key-path", help="Path to a client key for TLS")
+    parser.add_argument(
+        "--ca-cert-path", help="Path to a CA certificate for server verification"
+    )
     parser.add_argument("--log-level", help="Log level", default="WARNING")
+    parser.add_argument("--role", choices=["client", "worker"])
     parser.add_argument("--http-proxy-url", help="HTTP proxy URL")
     parser.add_argument(
-        "features", help="Features as dir + ':' + task queue", nargs="+"
+        "--tls-server-name", help="TLS server name to use for verification (optional)"
+    )
+    parser.add_argument(
+        "features",
+        help="Features as dir + ':' + task queue + optional ':' + Nexus endpoint",
+        nargs="+",
     )
     args = parser.parse_args()
 
@@ -37,7 +46,14 @@ async def run():
             client_cert = f.read()
         with open(args.client_key_path, "rb") as f:
             client_key = f.read()
-        tls_config = TLSConfig(client_cert=client_cert, client_private_key=client_key)
+
+        tls_kwargs = {"client_cert": client_cert, "client_private_key": client_key}
+        if args.ca_cert_path:
+            with open(args.ca_cert_path, "rb") as f:
+                tls_kwargs["server_root_ca_cert"] = f.read()
+        if args.tls_server_name:
+            tls_kwargs["domain"] = args.tls_server_name
+        tls_config = TLSConfig(**tls_kwargs)
     elif args.client_key_path and not args.client_cert_path:
         raise ValueError("Client key specified, but not client cert!")
 
@@ -54,8 +70,14 @@ async def run():
     # Run each feature
     failed_features = []
     for rel_dir_and_task_queue in cast(List[str], args.features):
-        # Split rel dir and task queue
-        rel_dir, _, task_queue = rel_dir_and_task_queue.partition(":")
+        # Features that request Nexus include a pre-created endpoint after the task queue.
+        pieces = rel_dir_and_task_queue.split(":", 2)
+        if len(pieces) < 2:
+            raise ValueError(
+                f"Feature argument is missing its task queue: {rel_dir_and_task_queue}"
+            )
+        rel_dir, task_queue = pieces[:2]
+        nexus_endpoint = pieces[2] if len(pieces) == 3 else None
         if rel_dir not in rel_dirs:
             raise ValueError(f"Cannot find feature file in {rel_dir}")
         # Import
@@ -69,9 +91,11 @@ async def run():
                 address=args.server,
                 namespace=args.namespace,
                 task_queue=task_queue,
+                nexus_endpoint=nexus_endpoint,
                 feature=features[rel_dir],
                 tls_config=tls_config,
                 http_proxy_url=args.http_proxy_url if args.http_proxy_url else None,
+                role=args.role,
             ).run()
         except Exception:
             logger.exception("Feature %s failed", rel_dir)

@@ -1,5 +1,5 @@
 # Build in a full featured container
-FROM eclipse-temurin:11 as build
+FROM eclipse-temurin:23 as build
 
 # Install protobuf compiler & git (needed if building SDK, rather than pulling it as dep)
 RUN apt-get update \
@@ -7,9 +7,7 @@ RUN apt-get update \
     apt-get install --no-install-recommends --assume-yes \
       protobuf-compiler=3.21.12* git=1:2.43.0*
 
-ARG PLATFORM=amd64
-RUN wget -q https://go.dev/dl/go1.21.11.linux-${PLATFORM}.tar.gz \
-    && tar -C /usr/local -xzf go1.21.11.linux-${PLATFORM}.tar.gz
+COPY --from=golang:1.26.0-bookworm /usr/local/go /usr/local/go
 
 WORKDIR /app
 
@@ -21,6 +19,7 @@ COPY cmd ./cmd
 COPY harness ./harness
 COPY features ./features
 COPY sdkbuild ./sdkbuild
+COPY dockerfiles/dynamicconfig ./dockerfiles/dynamicconfig
 
 # Build the CLI
 RUN CGO_ENABLED=0 /usr/local/go/bin/go build -o temporal-features
@@ -39,10 +38,11 @@ RUN CGO_ENABLED=0 ./temporal-features prepare --lang java --dir prepared --versi
 
 # Copy the CLI and prepared feature to a "run" container. Distroless isn't used here since we run
 # through Gradle and it's more annoying than it's worth to get its deps to line up
-FROM eclipse-temurin:11
+FROM eclipse-temurin:23
 ENV GRADLE_USER_HOME="/gradle"
 
 COPY --from=build /app/temporal-features /app/temporal-features
+COPY --from=build /app/dockerfiles/dynamicconfig /app/dockerfiles/dynamicconfig
 COPY --from=build /app/features /app/features
 COPY --from=build /app/prepared /app/prepared
 COPY --from=build /app/harness/java /app/harness/java

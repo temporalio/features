@@ -11,12 +11,15 @@ import (
 	"sync"
 	"time"
 
+	"go.temporal.io/api/enums/v1"
+
 	"golang.org/x/mod/semver"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/temporalio/features/harness/go/history"
 	"go.temporal.io/api/common/v1"
+	historypb "go.temporal.io/api/history/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
@@ -46,13 +49,19 @@ type Runner struct {
 
 // RunnerConfig is configuration for NewRunner.
 type RunnerConfig struct {
+	Role           string
 	ServerHostPort string
 	Namespace      string
 	TaskQueue      string
+	// NexusEndpoint, if set, is the pre-created Nexus endpoint name targeting this run's
+	// namespace and task queue. Set by the top-level runner for features under features/nexus.
+	NexusEndpoint  string
 	ClientCertPath string
 	ClientKeyPath  string
+	CACertPath     string
 	Log            log.Logger
 	HTTPProxyURL   string
+	TLSServerName  string
 }
 
 // NewRunner creates a new runner for the given config and feature.
@@ -87,7 +96,7 @@ func NewRunner(config RunnerConfig, feature *PreparedFeature) (*Runner, error) {
 		r.Feature.ClientOptions.Logger = r.Log
 	}
 	var err error
-	tlsCfg, err := LoadTLSConfig(r.ClientCertPath, r.ClientKeyPath)
+	tlsCfg, err := LoadTLSConfig(r.ClientCertPath, r.ClientKeyPath, r.CACertPath, r.TLSServerName)
 	if err != nil {
 		return nil, err
 	}
@@ -102,9 +111,10 @@ func NewRunner(config RunnerConfig, feature *PreparedFeature) (*Runner, error) {
 	if !r.Feature.DisableWorkflowPanicPolicyOverride {
 		r.Feature.WorkerOptions.WorkflowPanicPolicy = worker.FailWorkflow
 	}
-	err = r.StartWorker()
-	if err != nil {
-		return nil, err
+	if config.Role != "client" {
+		if err = r.StartWorker(); err != nil {
+			return nil, err
+		}
 	}
 
 	success = true
@@ -114,6 +124,12 @@ func NewRunner(config RunnerConfig, feature *PreparedFeature) (*Runner, error) {
 // Run executes a single feature and then closes the worker/client.
 func (r *Runner) Run(ctx context.Context) error {
 	defer r.Close()
+
+	if r.Role == "worker" {
+		fmt.Println("FEATURE_WORKER_READY")
+		<-ctx.Done()
+		return ctx.Err()
+	}
 
 	// Do normal run
 	r.Log.Debug("Executing feature", "Feature", r.Feature.Dir)
@@ -254,7 +270,10 @@ func (r *Runner) CheckHistoryDefault(ctx context.Context, _ client.WorkflowRun) 
 func (r *Runner) ReplayHistories(ctx context.Context, histories history.Histories) error {
 	// Create replayer with all the workflow funcs
 	replayer, err := worker.NewWorkflowReplayerWithOptions(
-		worker.WorkflowReplayerOptions{DataConverter: r.Feature.ClientOptions.DataConverter},
+		worker.WorkflowReplayerOptions{
+			DataConverter:    r.Feature.ClientOptions.DataConverter,
+			FailureConverter: r.Feature.ClientOptions.FailureConverter,
+		},
 	)
 	if err != nil {
 		return err
@@ -357,6 +376,37 @@ func (r *Runner) DoUntilEventually(
 	}
 }
 
+// WaitForEvent waits for a specific event in the workflow history
+func (r *Runner) WaitForEvent(
+	ctx context.Context,
+	run client.WorkflowRun,
+	eventPredicate func(*historypb.HistoryEvent) bool,
+	timeout time.Duration,
+) (*historypb.HistoryEvent, error) {
+	var foundEvent *historypb.HistoryEvent
+	err := r.DoUntilEventually(ctx, 100*time.Millisecond, timeout, func() bool {
+		hist := r.Client.GetWorkflowHistory(ctx, run.GetID(), run.GetRunID(), false, enums.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
+		event, err := FindEvent(hist, eventPredicate)
+		if err == nil && event != nil {
+			foundEvent = event
+			return true
+		}
+		return false
+	})
+	return foundEvent, err
+}
+
+// WaitForActivityTaskScheduled waits for an activity task scheduled event
+func (r *Runner) WaitForActivityTaskScheduled(
+	ctx context.Context,
+	run client.WorkflowRun,
+	timeout time.Duration,
+) (*historypb.HistoryEvent, error) {
+	return r.WaitForEvent(ctx, run, func(ev *historypb.HistoryEvent) bool {
+		return ev.GetActivityTaskScheduledEventAttributes() != nil
+	}, timeout)
+}
+
 // Close closes this runner.
 func (r *Runner) Close() {
 	if r.Worker != nil {
@@ -422,6 +472,9 @@ func (r *Runner) StartWorker() error {
 		default:
 			r.Worker.RegisterActivity(activity)
 		}
+	}
+	for _, service := range r.Feature.NexusServices {
+		r.Worker.RegisterNexusService(service)
 	}
 
 	// Start the worker

@@ -170,6 +170,7 @@ func scrubRunSpecificScalars(v interface{}) {
 		v.Version = 0 // This field is used for global namespaces and replication conflict resolution, ignore it
 		v.EventTime = nil
 		v.TaskId = 0
+		v.Principal = nil
 	case *history.WorkflowExecutionStartedEventAttributes:
 		v.OriginalExecutionRunId = ""
 		v.Identity = ""
@@ -260,6 +261,8 @@ func scrubRunSpecificScalars(v interface{}) {
 	case *history.MarkerRecordedEventAttributes:
 	case *history.WorkflowExecutionSignaledEventAttributes:
 		v.Identity = ""
+		// Signal deduplication IDs are generated per request by clients.
+		v.RequestId = ""
 	case *history.WorkflowExecutionTerminatedEventAttributes:
 		v.Identity = ""
 	case *history.WorkflowExecutionCancelRequestedEventAttributes:

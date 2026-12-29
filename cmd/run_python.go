@@ -17,7 +17,9 @@ import (
 func (p *Preparer) BuildPythonProgram(ctx context.Context) (sdkbuild.Program, error) {
 	p.log.Info("Building Python project", "DirName", p.config.DirName)
 
-	// Get version from pyproject.toml if not present
+	// Get version from pyproject.toml if not present.
+	// If no version constraint is specified, version stays empty
+	// and the package manager will resolve to the latest release.
 	version := p.config.Version
 	versionFromPyProj := ""
 	if version == "" {
@@ -28,14 +30,16 @@ func (p *Preparer) BuildPythonProgram(ctx context.Context) (sdkbuild.Program, er
 		for _, line := range strings.Split(string(b), "\n") {
 			line = strings.TrimSpace(line)
 			if strings.Contains(line, "temporalio") {
-				version = line[strings.Index(line, `"`)+1 : strings.LastIndex(line, `"`)]
+				extracted := line[strings.Index(line, `"`)+1 : strings.LastIndex(line, `"`)]
+				// Only treat as a version constraint if it contains specifiers.
+				// A bare package name like "temporalio" means no constraint.
+				if extracted != "temporalio" {
+					version = extracted
+					versionFromPyProj = version
+				}
 				break
 			}
 		}
-		if version == "" {
-			return nil, fmt.Errorf("version not found in pyproject.toml")
-		}
-		versionFromPyProj = version
 	}
 
 	prog, err := sdkbuild.BuildPythonProgram(ctx, sdkbuild.BuildPythonProgramOptions{
@@ -77,14 +81,25 @@ func (r *Runner) RunPythonExternal(ctx context.Context, run *cmd.Run) error {
 		}
 		args = append(args, "--client-key-path", clientKeyPath)
 	}
+	if r.config.CACertPath != "" {
+		caCertPath, err := filepath.Abs(r.config.CACertPath)
+		if err != nil {
+			return err
+		}
+		args = append(args, "--ca-cert-path", caCertPath)
+	}
 	if r.config.HTTPProxyURL != "" {
 		args = append(args, "--http-proxy-url", r.config.HTTPProxyURL)
+	}
+	if r.config.TLSServerName != "" {
+		args = append(args, "--tls-server-name", r.config.TLSServerName)
 	}
 	args = append(args, run.ToArgs()...)
 
 	// Run
 	cmd, err := r.program.NewCommand(ctx, args...)
 	if err == nil {
+		applyNamespaceCapabilitiesEnv(cmd, r.config.NamespaceCapabilitiesJSON)
 		r.log.Debug("Running Python separately", "Args", cmd.Args)
 		err = cmd.Run()
 	}

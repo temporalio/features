@@ -25,6 +25,15 @@ on: # rebuild any PRs and main branch changes
       dotnet_sdk_version:
         default: ''
         type: string
+      ruby_sdk_version:
+        default: ''
+        type: string
+      rust_sdk_version:
+        default: ''
+        type: string
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.head_ref || github.run_id }}
@@ -45,60 +54,92 @@ jobs:
       php_latest: ${{ steps.latest_version.outputs.php_latest }}
       python_latest: ${{ steps.latest_version.outputs.python_latest }}
       csharp_latest: ${{ steps.latest_version.outputs.csharp_latest }}
+      ruby_latest: ${{ steps.latest_version.outputs.ruby_latest }}
+      rust_latest: ${{ steps.latest_version.outputs.rust_latest }}
     steps:
       - name: Print build information
         run: 'echo head_ref: "$GITHUB_HEAD_REF", ref: "$GITHUB_REF", os: ${{ matrix.os }}'
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6
         with:
-          go-version: '^1.21'
+          go-version-file: go.mod
 
       - run: go build -o temporal-features
+      - run: go test ./...
+      - run: go vet ./...
+      - run: go test ./...
+        working-directory: harness/go
+      - run: go build ./...
+        working-directory: features
 
       - name: Get the latest release version
         id: latest_version
+        env:
+          INPUT_GO_SDK_VERSION: ${{ github.event.inputs.go_sdk_version }}
+          INPUT_TS_SDK_VERSION: ${{ github.event.inputs.typescript_sdk_version }}
+          INPUT_JAVA_SDK_VERSION: ${{ github.event.inputs.java_sdk_version }}
+          INPUT_PHP_SDK_VERSION: ${{ github.event.inputs.php_sdk_version }}
+          INPUT_PYTHON_SDK_VERSION: ${{ github.event.inputs.python_sdk_version }}
+          INPUT_DOTNET_SDK_VERSION: ${{ github.event.inputs.dotnet_sdk_version }}
+          INPUT_RUBY_SDK_VERSION: ${{ github.event.inputs.ruby_sdk_version }}
+          INPUT_RUST_SDK_VERSION: ${{ github.event.inputs.rust_sdk_version }}
         run: |
-          go_latest="${{ github.event.inputs.go_sdk_version }}"
+          go_latest="$INPUT_GO_SDK_VERSION"
           if [ -z "$go_latest" ]; then
             go_latest=$(./temporal-features latest-sdk-version --lang go)
             echo "Derived latest Go SDK release version: $go_latest"
           fi
-          echo "go_latest=$go_latest" >> $GITHUB_OUTPUT
+          echo "go_latest=$go_latest" >> "$GITHUB_OUTPUT"
 
-          typescript_latest="${{ github.event.inputs.typescript_sdk_version }}"
+          typescript_latest="$INPUT_TS_SDK_VERSION"
           if [ -z "$typescript_latest" ]; then
             typescript_latest=$(./temporal-features latest-sdk-version --lang ts)
             echo "Derived latest Typescript SDK release version: $typescript_latest"
           fi
-          echo "typescript_latest=$typescript_latest" >> $GITHUB_OUTPUT
+          echo "typescript_latest=$typescript_latest" >> "$GITHUB_OUTPUT"
 
-          java_latest="${{ github.event.inputs.java_sdk_version }}"
+          java_latest="$INPUT_JAVA_SDK_VERSION"
           if [ -z "$java_latest" ]; then
             java_latest=$(./temporal-features latest-sdk-version --lang java)
             echo "Derived latest Java SDK release version: $java_latest"
           fi
-          echo "java_latest=$java_latest" >> $GITHUB_OUTPUT
+          echo "java_latest=$java_latest" >> "$GITHUB_OUTPUT"
 
-          php_latest="${{ github.event.inputs.php_sdk_version }}"
+          php_latest="$INPUT_PHP_SDK_VERSION"
           if [ -z "$php_latest" ]; then
             php_latest=$(./temporal-features latest-sdk-version --lang php)
             echo "Derived latest PHP SDK release version: $php_latest"
           fi
-          echo "php_latest=$php_latest" >> $GITHUB_OUTPUT
+          echo "php_latest=$php_latest" >> "$GITHUB_OUTPUT"
 
-          python_latest="${{ github.event.inputs.python_sdk_version }}"
+          python_latest="$INPUT_PYTHON_SDK_VERSION"
           if [ -z "$python_latest" ]; then
             python_latest=$(./temporal-features latest-sdk-version --lang py)
             echo "Derived latest Python SDK release version: $python_latest"
           fi
-          echo "python_latest=$python_latest" >> $GITHUB_OUTPUT
+          echo "python_latest=$python_latest" >> "$GITHUB_OUTPUT"
 
-          csharp_latest="${{ github.event.inputs.dotnet_sdk_version }}"
+          csharp_latest="$INPUT_DOTNET_SDK_VERSION"
           if [ -z "$csharp_latest" ]; then
             csharp_latest=$(./temporal-features latest-sdk-version --lang cs)
             echo "Derived latest Dotnet SDK release version: $csharp_latest"
           fi
-          echo "csharp_latest=$csharp_latest" >> $GITHUB_OUTPUT
+          echo "csharp_latest=$csharp_latest" >> "$GITHUB_OUTPUT"
+
+          ruby_latest="$INPUT_RUBY_SDK_VERSION"
+          if [ -z "$ruby_latest" ]; then
+            ruby_latest=$(./temporal-features latest-sdk-version --lang rb)
+            echo "Derived latest Ruby SDK release version: $ruby_latest"
+          fi
+          echo "ruby_latest=$ruby_latest" >> "$GITHUB_OUTPUT"
+
+          rust_latest="$INPUT_RUST_SDK_VERSION"
+          if [ -z "$rust_latest" ]; then
+            rust_latest=$(./temporal-features latest-sdk-version --lang rust)
+            echo "Derived latest Rust SDK release version: $rust_latest"
+          fi
+          rust_latest="${rust_latest#v}"
+          echo "rust_latest=$rust_latest" >> "$GITHUB_OUTPUT"
 
   build-ts:
     strategy:
@@ -109,9 +150,14 @@ jobs:
     steps:
       - name: Print build information
         run: 'echo head_ref: "$GITHUB_HEAD_REF", ref: "$GITHUB_REF", os: ${{ matrix.os }}'
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6
+        with:
+          node-version: '24'
 
+      - run: npm run test:sdk-updater
+      - name: Update Temporal SDK to latest
+        run: npm run update:temporal-sdk
       - run: npm ci
       - run: npm run build
       - run: npm run lint
@@ -125,12 +171,14 @@ jobs:
     steps:
       - name: Print build information
         run: 'echo head_ref: "$GITHUB_HEAD_REF", ref: "$GITHUB_REF", os: ${{ matrix.os }}'
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
         with:
-          python-version: '3.10'
-      - uses: astral-sh/setup-uv@v5
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8
       - run: uv tool install poethepoet
+      - name: Update Temporal SDK to latest
+        run: uv lock --upgrade-package temporalio
       - run: uv sync
       - run: poe lint
 
@@ -143,9 +191,9 @@ jobs:
     steps:
       - name: Print build information
         run: 'echo head_ref: "$GITHUB_HEAD_REF", ref: "$GITHUB_REF", os: ${{ matrix.os }}'
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - name: Setup PHP 8.2
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@accd6127cb78bee3e8082180cb391013d204ef9f # v2
         with:
           php-version: 8.2
           tools: composer:v2
@@ -160,13 +208,13 @@ jobs:
     steps:
       - name: Print build information
         run: 'echo head_ref: "$GITHUB_HEAD_REF", ref: "$GITHUB_REF", os: ${{ matrix.os }}'
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '23'
 
       - run: ./gradlew build
 
@@ -179,12 +227,92 @@ jobs:
     steps:
       - name: Print build information
         run: 'echo head_ref: "$GITHUB_HEAD_REF", ref: "$GITHUB_REF", os: ${{ matrix.os }}'
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-dotnet@c2fa09f4bde5ebb9d1777cf28262a3eb3db3ced7 # v5
+        with:
+          global-json-file: global.json
       - run: dotnet build
-      - run: dotnet test
+      - run: dotnet test tests/dotnet/Temporalio.Features.Harness.Tests.csproj
+
+  build-ruby:
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Print build information
+        run: 'echo head_ref: "$GITHUB_HEAD_REF", ref: "$GITHUB_REF", os: ${{ matrix.os }}'
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - name: Setup Ruby
+        uses: ruby/setup-ruby@ba696adf55506673e48342a66e30f1f53cadeae0 # v1
+        with:
+          ruby-version: '4.0'
+      - run: gem install rubocop
+      - run: rubocop
+
+  feature-tests-cross-language:
+    needs: build-go
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6
+        with:
+          node-version: 24
+      - name: Enable pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@10 --activate
+      - uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5
+        with:
+          distribution: 'temurin'
+          java-version: '23'
+      - uses: actions/setup-dotnet@c2fa09f4bde5ebb9d1777cf28262a3eb3db3ced7 # v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@cec208311dfd045dd5311c1add060b2062131d57 # v8
+      - uses: ruby/setup-ruby@ba696adf55506673e48342a66e30f1f53cadeae0 # v1
+        with:
+          ruby-version: '4.0'
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          cache-bin: false
+          workspaces: harness/rust
+      - name: Run cross-language features
+        env:
+          CS_SDK_VERSION: ${{ needs.build-go.outputs.csharp_latest }}
+          GO_SDK_VERSION: ${{ needs.build-go.outputs.go_latest }}
+          JAVA_SDK_VERSION: ${{ needs.build-go.outputs.java_latest }}
+          PY_SDK_VERSION: ${{ needs.build-go.outputs.python_latest }}
+          RB_SDK_VERSION: ${{ needs.build-go.outputs.ruby_latest }}
+          RS_SDK_VERSION: ${{ needs.build-go.outputs.rust_latest }}
+          TS_SDK_VERSION: ${{ needs.build-go.outputs.typescript_latest }}
+        run: |
+          go run . run-cross-language \
+            --sdk-version "cs=$CS_SDK_VERSION" \
+            --sdk-version "go=$GO_SDK_VERSION" \
+            --sdk-version "java=$JAVA_SDK_VERSION" \
+            --sdk-version "py=$PY_SDK_VERSION" \
+            --sdk-version "rb=$RB_SDK_VERSION" \
+            --sdk-version "rs=$RS_SDK_VERSION" \
+            --sdk-version "ts=$TS_SDK_VERSION"
 
   feature-tests-ts:
+    permissions:
+      contents: read
+      actions: read
     needs: build-go
     uses: ./.github/workflows/typescript.yaml
     with:
@@ -194,6 +322,9 @@ jobs:
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
   feature-tests-go:
+    permissions:
+      contents: read
+      actions: read
     needs: build-go
     uses: ./.github/workflows/go.yaml
     with:
@@ -203,6 +334,9 @@ jobs:
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
   feature-tests-python:
+    permissions:
+      contents: read
+      actions: read
     needs: build-go
     uses: ./.github/workflows/python.yaml
     with:
@@ -212,6 +346,9 @@ jobs:
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
   feature-tests-php:
+    permissions:
+      contents: read
+      actions: read
     needs: build-go
     uses: ./.github/workflows/php.yaml
     with:
@@ -221,6 +358,9 @@ jobs:
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
   feature-tests-java:
+    permissions:
+      contents: read
+      actions: read
     needs: build-go
     uses: ./.github/workflows/java.yaml
     with:
@@ -230,10 +370,55 @@ jobs:
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
   feature-tests-dotnet:
+    permissions:
+      contents: read
+      actions: read
     needs: build-go
     uses: ./.github/workflows/dotnet.yaml
     with:
       version: ${{ needs.build-go.outputs.csharp_latest }}
+      version-is-repo-ref: false
+      features-repo-ref: ${{ github.head_ref }}
+      features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
+
+  feature-tests-ruby:
+    permissions:
+      contents: read
+      actions: read
+    needs: build-go
+    uses: ./.github/workflows/ruby.yaml
+    with:
+      version: ${{ needs.build-go.outputs.ruby_latest }}
+      version-is-repo-ref: false
+      features-repo-ref: ${{ github.head_ref }}
+      features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
+
+  build-rust:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_JOBS: '4'
+    defaults:
+      run:
+        working-directory: harness/rust
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          cache-bin: false
+          workspaces: harness/rust
+      - run: cargo fmt -- --check
+      - run: cargo test --locked
+      - run: cargo clippy --locked -- -D warnings
+
+  feature-tests-rust:
+    permissions:
+      contents: read
+      actions: read
+    needs: build-go
+    uses: ./.github/workflows/rust.yaml
+    with:
+      version: ${{ needs.build-go.outputs.rust_latest }}
       version-is-repo-ref: false
       features-repo-ref: ${{ github.head_ref }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
@@ -250,3 +435,5 @@ jobs:
       php-ver: 'v${{ needs.build-go.outputs.php_latest }}'
       py-ver: 'v${{ needs.build-go.outputs.python_latest }}'
       cs-ver: 'v${{ needs.build-go.outputs.csharp_latest }}'
+      rb-ver: 'v${{ needs.build-go.outputs.ruby_latest }}'
+      rs-ver: 'v${{ needs.build-go.outputs.rust_latest }}'

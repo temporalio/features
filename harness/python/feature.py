@@ -7,7 +7,18 @@ import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Type, Union
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Type,
+    Union,
+)
 
 from temporalio import workflow
 from temporalio.api.common.v1 import Payload
@@ -34,6 +45,7 @@ def register_feature(
     *,
     workflows: List[Type],
     activities: List[Callable] = [],
+    nexus_service_handlers: Sequence[Any] = (),
     expect_activity_error: Optional[str] = None,
     expect_run_result: Optional[Any] = None,
     file: Optional[str] = None,
@@ -60,6 +72,7 @@ def register_feature(
         rel_dir=rel_dir,
         workflows=workflows,
         activities=activities,
+        nexus_service_handlers=nexus_service_handlers,
         expect_activity_error=expect_activity_error,
         expect_run_result=expect_run_result,
         start=start,
@@ -95,6 +108,7 @@ class Feature:
     rel_dir: str  # Always relative to feature dir and uses forward slashes
     workflows: List[Type]
     activities: List[Callable]
+    nexus_service_handlers: Sequence[Any]
     expect_activity_error: Optional[str]
     expect_run_result: Optional[Any]
     start: Optional[Callable[[Runner], Awaitable[WorkflowHandle]]]
@@ -112,13 +126,16 @@ class Runner:
         address: str,
         namespace: str,
         task_queue: str,
+        nexus_endpoint: Optional[str],
         feature: Feature,
         tls_config: Optional[TLSConfig],
         http_proxy_url: Optional[str],
+        role: Optional[str] = None,
     ) -> None:
         self.address = address
         self.namespace = namespace
         self.task_queue = task_queue
+        self.nexus_endpoint = nexus_endpoint
         self.feature = feature
         self.worker: Optional[Worker] = None
         self._worker_task: Optional[asyncio.Task] = None
@@ -127,6 +144,7 @@ class Runner:
             self.tls_config = tls_config
         self.http_proxy_url = http_proxy_url
         self.client: Client
+        self.role = role
 
     async def run(self) -> None:
         logger.info("Executing feature %s", self.feature.rel_dir)
@@ -141,8 +159,14 @@ class Runner:
         )
 
         # Run worker
-        self.start_worker()
+        if self.role != "client":
+            self.start_worker()
         try:
+            if self.role == "worker":
+                assert self._worker_task is not None
+                print("FEATURE_WORKER_READY", flush=True)
+                await self._worker_task
+                return
             # Start and get handle
             handle: WorkflowHandle
             if self.feature.start:
@@ -205,16 +229,20 @@ class Runner:
                 raise err
 
     def start_worker(self):
-        """Creates and starts worker with the task queue, workflows, and
-        activities set."""
+        """Create and start the worker for this feature."""
         if self.worker is not None:
             raise RuntimeError("Worker already started")
+        worker_config: Dict[str, Any] = dict(self.feature.worker_config or {})
+        if self.feature.nexus_service_handlers:
+            worker_config["nexus_service_handlers"] = (
+                self.feature.nexus_service_handlers
+            )
         self.worker = Worker(
             self.client,
             task_queue=self.task_queue,
             workflows=self.feature.workflows,
             activities=self.feature.activities,
-            **self.feature.worker_config,
+            **worker_config,
         )
         self._worker_task = asyncio.create_task(self.worker.run())
 
@@ -242,6 +270,36 @@ class Runner:
             if e.status == RPCStatusCode.UNIMPLEMENTED:
                 raise SkipFeatureException("Server too old to support update") from e
             raise
+
+    async def wait_for_event(
+        self,
+        handle: WorkflowHandle,
+        predicate,
+        timeout: float = 30.0,
+        poll_interval: float = 0.1,
+    ):
+        """Wait for a specific event in the workflow history."""
+        start_time = asyncio.get_event_loop().time()
+
+        while (asyncio.get_event_loop().time() - start_time) < timeout:
+            async for event in handle.fetch_history_events():
+                if predicate(event):
+                    return event
+            await asyncio.sleep(poll_interval)
+
+        raise RuntimeError(f"Event not found within {timeout}s")
+
+    async def wait_for_activity_task_scheduled(
+        self, handle: WorkflowHandle, timeout: float = 30.0
+    ):
+        """Wait for an activity task scheduled event."""
+        return await self.wait_for_event(
+            handle,
+            lambda event: (
+                event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED
+            ),
+            timeout,
+        )
 
 
 class SkipFeatureException(Exception):

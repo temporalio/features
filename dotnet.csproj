@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <ImplicitUsings>enable</ImplicitUsings>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <Nullable>enable</Nullable>
@@ -16,7 +16,7 @@
 
   <!-- Default SDK version if not specified in command line -->
   <PropertyGroup Condition="'$(TemporalioVersion)' == '' And '$(TemporalioProjectReference)' == ''">
-    <TemporalioVersion>1.6.0</TemporalioVersion>
+    <TemporalioVersion>*</TemporalioVersion>
   </PropertyGroup>
 
   <Target Name="CheckCommandLineProperties">
@@ -39,15 +39,18 @@
 
   <ItemGroup Condition="'$(TemporalioVersion)' != ''">
     <PackageReference Include="Temporalio" Version="$(TemporalioVersion)" />
+    <PackageReference Include="Temporalio.Extensions.OpenTelemetry" Version="$(TemporalioVersion)" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(TemporalioProjectReference)' != ''">
     <ProjectReference Include="$(TemporalioProjectReference)" />
+    <ProjectReference Include="$([System.IO.Path]::GetDirectoryName('$(TemporalioProjectReference)'))/../Temporalio.Extensions.OpenTelemetry/Temporalio.Extensions.OpenTelemetry.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <Using Include="Microsoft.Extensions.Logging" />
     <Using Include="Xunit" />
+    <InternalsVisibleTo Include="Temporalio.Features.Harness.Tests" />
   </ItemGroup>
 
 </Project>

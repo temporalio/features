@@ -24,13 +24,17 @@ go build -o temporal-features # or temporal-features.exe on Windows
 
 Prerequisites:
 
-- [Go](https://golang.org/) 1.17+
-- [JDK](https://adoptium.net/?variant=openjdk11&jvmVariant=hotspot) 11+
-- [Node](https://nodejs.org) 16+
+Install versions of these runtimes and package managers that are compatible with the checked-in project files
+and lockfiles:
+
+- [Go](https://golang.org/)
+- [JDK](https://adoptium.net/)
+- [Node](https://nodejs.org)
 - [uv](https://docs.astral.sh/uv/)
-- [.NET](https://dotnet.microsoft.com) 7+
-- [PHP](https://www.php.net/) 8.1+
-  - [Composer](https://getcomposer.org/)
+- [.NET](https://dotnet.microsoft.com)
+- [PHP](https://www.php.net/) / [Composer](https://getcomposer.org/)
+- [Ruby](https://www.ruby-lang.org/)
+- [Rust](https://rustup.rs/) and `protoc` for Rust preparation; see [Rust SDK](#rust-sdk).
 
 Command:
 
@@ -38,8 +42,18 @@ Command:
 
 Note, `go run .` can be used in place of `go build` + `temporal-features` to save on the build step.
 
-`LANG` can be `go`, `java`, `ts`, `php`, `py`, or `cs`. `VERSION` is per SDK and if left off, uses the latest version set for
-the language in this repository.
+`LANG` can be `go`, `java`, `ts`, `php`, `py`, `cs`, `rb`, or `rs` (`rust` is an alias).
+`VERSION` is per SDK. If omitted, TypeScript/Ruby/Python SDK
+dependencies resolve to the latest available release. Other languages follow their
+repository configuration and package manager; Rust uses its checked-in default
+Cargo package and lockfile.
+
+`VERSION` may also be a path to a local checkout of the matching SDK repository. This is useful for sanity checking a
+feature against unreleased SDK changes before cutting a release:
+
+```bash
+go run . run --lang go --version ../sdk-go --no-history-check worker_shutdown/poll_complete_on_shutdown
+```
 
 `PATTERN` must match either the features relative directory _or_ the relative directory + `/feature.<ext>` via
 [Go path match rules](https://pkg.go.dev/path#Match) which notably does not include recursive depth matching. If
@@ -58,9 +72,39 @@ The command to prepare is:
 
     temporal-features prepare --lang LANG --version VERSION --dir DIR
 
-The version is required and the directory is a simple string name of a not-yet-existing directory to be created directly
+The version may be omitted to use the language's default dependency selection described above. The directory is a simple string name of a not-yet-existing directory to be created directly
 beneath this SDK features directory. That same directory value can then be provided as `--prepared-dir` to `run`. When
 using a prepared directory on `run`, a version cannot be specified.
+
+### Rust SDK
+
+[`harness/rust/Cargo.toml`](harness/rust/Cargo.toml) is a normal Cargo package. Its exact
+`temporalio-sdk` dependency defines the default SDK release, and `Cargo.lock` retains the graph.
+Install [rustup](https://rustup.rs/), the `protoc` version specified in that manifest's
+`package.metadata.harness`, and a C/C++ linker toolchain (`build-essential` on Debian/Ubuntu).
+Cargo automatically selects the compiler and development components from
+[`rust-toolchain.toml`](harness/rust/rust-toolchain.toml); no `RUSTUP_TOOLCHAIN` override is needed.
+Go must satisfy `go.mod`.
+
+For local development, run directly in `harness/rust`:
+
+```sh
+cd harness/rust
+cargo fmt -- --check
+cargo test --locked
+cargo clippy --locked -- -D warnings
+```
+
+Rust-analyzer can load this Cargo package directly, without `prepare`. When opening the repository
+root, select `harness/rust/Cargo.toml` as a linked project if your editor does not discover it.
+
+Local paths must contain the SDK workspace's `crates/` tree; include a slash to distinguish
+them from release versions. Every preparation starts with the checked-in lockfile. Baseline
+builds use `--locked`; other selections update the copied lockfile as needed without changing
+the original. Cargo output is shared in `harness/rust/target` by default; `CARGO_TARGET_DIR`
+overrides it (relative paths resolve from the prepared package). The executable is copied,
+not removed from the cache. Prepared binaries are host-native; the outer CLI still needs
+the repository's feature files and configuration.
 
 ### Building docker images
 
@@ -90,6 +134,10 @@ feature runs and a namespace is dynamically generated. To not start the embedded
 address of a server to use. Similarly, to not use a dynamic namespace (that may not be registered on the external
 server), use `--namespace`.
 
+Note: features under `features/nexus/` are not supported against Temporal Cloud — they
+require `OperatorService.CreateNexusEndpoint`, which is only exposed on self-hosted
+servers (e.g. the dev server).
+
 ### History Checking
 
 History files are present at `features/<path/to/feature>/history/history.<lang>.<version>.json`. By default, three
@@ -104,19 +152,120 @@ history checks are performed:
 Currently there are not ways for features to opt out of specific history checks. To opt out of all history checking for
 a specific run, use `--no-history-check`.
 
+## Cross-language features
+
+A feature with `"crossLanguage": true` in its `config.json` has a conventional
+`driver/` Go program and ordinary `feature.<language>` participants. Run these
+features with their own subcommand:
+
+```sh
+go run . run-cross-language tracing/encoded_headers
+```
+
+The runner discovers participants from the files, prepares each participating SDK
+once, and supplies the driver with prepared harness commands, a server, namespace,
+and unique task-queue prefix through `FEATURE_CROSS_LANGUAGE`. The
+`harness/go/crosslanguage` package reads this manifest and invokes harnesses in
+`client` or `worker` roles. Workers announce readiness before clients are run.
+The driver chooses scenarios, pairs, and assertions. A nonzero driver exit fails
+the feature in the normal summary.
+
+Use repeated `--sdk-version language=version-or-local-checkout` options to select
+SDKs independently. For example:
+
+```sh
+go run . run-cross-language --sdk-version cs=1.22.0 --sdk-version ts=1.26.0 tracing/encoded_headers
+```
+
+Use repeated `--sdk-language` options to prepare only selected participants, without
+changing the driver's pair selection. For example:
+
+```sh
+ENCODED_HEADERS_PAIRS=cs:ts go run . run-cross-language --sdk-language cs --sdk-language ts --sdk-version cs=1.22.0 --sdk-version ts=1.26.0 tracing/encoded_headers
+```
+
+Go, Java, Python, Ruby, Rust, .NET and TypeScript harnesses expose separate roles.
+See the feature's README for which roles its participants support and its
+feature-specific scenario filters. Cross-language features own their
+history assertions and do not use the single-language history comparison/generation
+mechanism. This subcommand exposes SDK selection, server/namespace/TLS options,
+and temporary-build retention, but not history-generation or prepared-directory flags.
+Use `run` or `prepare` with `--lang` for single-language features.
+
 ## Writing Features
 
 Developers can write workflows and activities that represent a SDK "feature". These are organized into directories under
 the `features/` directory.
 
-In addition to code for the feature, there are configuration settings that can be set in `.config.json`. The possible
+In addition to code for the feature, there are configuration settings that can be set in `config.json`. The possible
 settings are:
 
 - `go`
   - `minVersion` - Minimum version in Go this feature should be run in. The feature will be skipped in older versions.
+- `runVariants` - Optional list of named ways to run the feature. If present, the runner executes the feature once per
+  variant. Each variant gets a fresh embedded dev server, namespace, and task queue.
+  - `name` - Required stable name for the variant. It is included in logs and summary output as
+    `feature/path#variant-name`.
+  - `dynamicConfig` - Optional map of Temporal dynamic config values to apply when starting the embedded dev server for
+    this variant. These values override `dockerfiles/dynamicconfig/docker.yaml` for this variant only.
+  - `expectNamespaceCapabilities` - Optional map of namespace capability field names to expected boolean values. The
+    runner checks these with `DescribeNamespace` after the variant's server starts and before the feature runs. Keys
+    must match `DescribeNamespace` capability field names. When set, the validated values are also available to the
+    feature process as JSON in `FEATURE_NAMESPACE_CAPABILITIES` for variant-specific assertions.
+
+For example:
+
+```json
+{
+  "runVariants": [
+    {
+      "name": "feature-enabled",
+      "dynamicConfig": {
+        "frontend.someFeatureFlag": true
+      },
+      "expectNamespaceCapabilities": {
+        "someFeatureCapability": true
+      }
+    },
+    {
+      "name": "feature-disabled",
+      "dynamicConfig": {
+        "frontend.someFeatureFlag": false
+      },
+      "expectNamespaceCapabilities": {
+        "someFeatureCapability": false
+      }
+    }
+  ]
+}
+```
+
+Run variants require the runner to start the embedded dev server so it can apply each variant's dynamic config. They
+cannot be used with `--server`, which points the runner at an already-running external server. When `--server` is used
+without explicit feature patterns, the runner skips features with `runVariants`.
 
 There are also files in the `history/` subdirectory which contain history files used during run. See the
 "History Checking" and "Generating History" sections for more info.
+
+### Writing snippets for documentation
+
+The repo can also be used as a way to author buildable/testable example snippets for our documentation. This is done
+using Snipsync as described in the 
+[documentation repo](https://github.com/temporalio/documentation/blob/main/CONTRIBUTING.md#snipsync).
+
+Snippets may be sourced from normal features, or, if writen purely for usage as a docs snippet they should be placed
+in `features/snippets/snippet_name`. Beyond the path prefix, the folder contents should follow the same practices
+as for a normal feature.
+
+To define a snippet, use syntax like the following, where hellouniverse is the snippet identifier.
+
+```
+// @@@SNIPSTART hellouniverse
+func HelloUniverse() {
+	fmt.Println("Hello Universe!")
+}
+// @@@SNIPEND
+```
 
 ### Best Practices
 
@@ -133,6 +282,8 @@ There are also files in the `history/` subdirectory which contain history files 
   mind when writing features.
 
 - A Python feature should be in `feature.py`.
+- A Ruby feature should be in `feature.rb`.
+- A Rust feature should be in `feature.rs`; see [Rust feature conventions](#rust-feature-conventions).
 - Add a README.md to each feature directory.
   - README should have a title summarizing the feature (only first letter needs to be in title case), then a short
     paragraph explaining the feature and its purpose, and then optionally another paragraph explaining details of the
@@ -149,6 +300,14 @@ There are also files in the `history/` subdirectory which contain history files 
     that has value to another, extract and put in helper/harness and have both use it.
 - History should be generated for each feature on the earliest version the feature is expected to work at without
   history changes.
+
+### Rust feature conventions
+
+Each `feature.rs` must export `pub fn feature() -> Box<dyn Feature>` using `crate::harness`;
+Cargo registers these files automatically. See
+[`signal/basic`](features/signal/basic/feature.rs) and
+[`activity/basic_no_workflow_timeout`](features/activity/basic_no_workflow_timeout/feature.rs)
+for worker setup, result assertions, and replay registration.
 
 #### Generating History
 

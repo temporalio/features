@@ -38,12 +38,17 @@ public class Runner implements Closeable {
   private static final Logger log = LoggerFactory.getLogger(Main.class);
 
   public static class Config {
+    public String role;
     public String serverHostPort;
     public String namespace;
     public String taskQueue;
+    // Pre-created Nexus endpoint name targeting this run's namespace and task queue. Null for
+    // features outside of features/nexus.
+    public String nexusEndpoint;
     public Scope metricsScope = new NoopScope();
     public SslContext sslContext;
     public String httpProxyUrl;
+    public String tlsServerName;
   }
 
   public final Config config;
@@ -51,6 +56,9 @@ public class Runner implements Closeable {
   public final Feature feature;
   public final WorkflowServiceStubs service;
   public final WorkflowClient client;
+  // Pre-created Nexus endpoint name from config, targeting this run's namespace and task queue.
+  // Null for features outside of features/nexus.
+  public final String nexusEndpoint;
   private WorkerFactory workerFactory;
   private Worker worker;
 
@@ -68,6 +76,12 @@ public class Runner implements Closeable {
             .setTarget(config.serverHostPort)
             .setSslContext(config.sslContext)
             .setMetricsScope(config.metricsScope);
+    if (config.sslContext != null
+        && config.tlsServerName != null
+        && !config.tlsServerName.isEmpty()) {
+      serviceBuild.setChannelInitializer(
+          channelBuilder -> channelBuilder.overrideAuthority(config.tlsServerName));
+    }
     feature.workflowServiceOptions(serviceBuild);
     service = WorkflowServiceStubs.newServiceStubs(serviceBuild.build());
     // Shutdown service on failure
@@ -78,11 +92,14 @@ public class Runner implements Closeable {
       client = WorkflowClient.newInstance(service, clientBuild.build());
 
       // Build worker
-      restartWorker();
+      if (!"client".equals(config.role)) {
+        restartWorker();
+      }
     } catch (Throwable e) {
       service.shutdownNow();
       throw e;
     }
+    nexusEndpoint = config.nexusEndpoint;
   }
 
   /**
@@ -107,11 +124,22 @@ public class Runner implements Closeable {
       worker.registerActivitiesImplementations(feature);
     }
 
+    // Register Nexus service implementations if any
+    var nexusServices = feature.nexusServiceImplementations();
+    if (nexusServices.length > 0) {
+      worker.registerNexusServiceImplementation(nexusServices);
+    }
+
     // Start the worker factory
     workerFactory.start();
   }
 
   void run() throws Exception {
+    if ("worker".equals(config.role)) {
+      System.out.println("FEATURE_WORKER_READY");
+      new java.util.concurrent.CountDownLatch(1).await();
+      return;
+    }
     log.info("Executing feature {}", featureInfo.dir);
     var run = feature.execute(this);
     if (run == null) {
@@ -302,7 +330,9 @@ public class Runner implements Closeable {
 
   public void close() {
     try {
-      workerFactory.shutdownNow();
+      if (workerFactory != null) {
+        workerFactory.shutdownNow();
+      }
     } catch (Throwable e) {
       try {
         service.shutdownNow();
@@ -384,5 +414,29 @@ public class Runner implements Closeable {
       }
     }
     Assertions.fail("retry limit exceeded");
+  }
+
+  public void waitForEvent(
+      Run run,
+      java.util.function.Predicate<io.temporal.api.history.v1.HistoryEvent> predicate,
+      Duration timeout)
+      throws Exception {
+    long start = System.currentTimeMillis();
+    Duration pollInterval = Duration.ofMillis(100);
+
+    while (System.currentTimeMillis() - start < timeout.toMillis()) {
+      var history = getWorkflowHistory(run);
+      var event = history.getEventsList().stream().filter(predicate).findFirst();
+      if (event.isPresent()) {
+        return;
+      }
+      Thread.sleep(pollInterval.toMillis());
+    }
+
+    throw new RuntimeException("Event not found within " + timeout.toMillis() + "ms");
+  }
+
+  public void waitForActivityTaskScheduled(Run run, Duration timeout) throws Exception {
+    waitForEvent(run, event -> event.hasActivityTaskScheduledEventAttributes(), timeout);
   }
 }

@@ -66,6 +66,7 @@ async def start(runner: Runner) -> WorkflowHandle:
     run1 = await start_op1.workflow_handle()
     assert run1.id == wf_id
     run1_id = run1.first_execution_run_id
+    assert run1_id
 
     # 2. USE_EXISTING attaches to existing run without applying replacement start input
     start_op2 = WithStartWorkflowOperation(
@@ -144,8 +145,9 @@ async def start(runner: Runner) -> WorkflowHandle:
             start_workflow_operation=start_op_reject,
         )
         raise RuntimeError("Expected WorkflowUpdateFailedError")
-    except WorkflowUpdateFailedError:
-        pass
+    except WorkflowUpdateFailedError as err:
+        assert isinstance(err.cause, ApplicationError)
+        assert err.cause.type == "InvalidDelta"
 
     reject_run = await start_op_reject.workflow_handle()
     await reject_run.signal(Workflow.finish)

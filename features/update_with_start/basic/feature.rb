@@ -80,8 +80,10 @@ module UpdateWithStartHelpers
     begin
       client.execute_update_with_start_workflow(UpdateWithStartWorkflow.add, -1, start_workflow_operation: op)
       raise 'Expected WorkflowUpdateFailedError'
-    rescue Temporalio::Error::WorkflowUpdateFailedError
-      nil
+    rescue Temporalio::Error::WorkflowUpdateFailedError => e
+      unless e.cause.is_a?(Temporalio::Error::ApplicationError) && e.cause.type == 'InvalidDelta'
+        raise "Expected ApplicationError(InvalidDelta), got #{e.cause.inspect}"
+      end
     end
 
     reject_run = op.workflow_handle
@@ -112,6 +114,7 @@ start = proc do |client, task_queue, _feature|
 
   run1 = op1.workflow_handle
   raise "Expected workflow id #{wf_id}, got #{run1.id}" unless run1.id == wf_id
+  raise 'Expected non-empty run ID' if run1.first_execution_run_id.nil? || run1.first_execution_run_id.empty?
 
   # 2. USE_EXISTING attaches to existing run without applying replacement start input
   op2 = UpdateWithStartHelpers.start_op(

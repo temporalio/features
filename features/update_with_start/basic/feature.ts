@@ -3,14 +3,18 @@ import { randomUUID } from 'crypto';
 import {
   WithStartWorkflowOperation,
   WorkflowExecutionAlreadyStartedError,
-  WorkflowHandleWithFirstExecutionRunId,
   WorkflowUpdateFailedError,
 } from '@temporalio/client';
 import { ApplicationFailure, WorkflowIdConflictPolicy } from '@temporalio/common';
 import { Feature } from '@temporalio/harness';
 import * as wf from '@temporalio/workflow';
 
-const addUpdate = wf.defineUpdate<string, [number]>('add');
+interface AddResult {
+  value: string;
+  runId: string;
+}
+
+const addUpdate = wf.defineUpdate<AddResult, [number]>('add');
 const finishSignal = wf.defineSignal('finish');
 
 export async function workflow(initial: string): Promise<string> {
@@ -22,7 +26,7 @@ export async function workflow(initial: string): Promise<string> {
     addUpdate,
     (delta: number) => {
       counter += delta;
-      return `${state}:${counter}`;
+      return { value: `${state}:${counter}`, runId: wf.workflowInfo().runId };
     },
     {
       validator: (delta: number) => {
@@ -61,10 +65,10 @@ export const feature = new Feature({
       args: [1],
       startWorkflowOperation: startOp1,
     });
-    assert.equal(res1, 'start-1:1');
-    const run1 = (await startOp1.workflowHandle()) as WorkflowHandleWithFirstExecutionRunId<typeof workflow>;
+    assert.equal(res1.value, 'start-1:1');
+    assert.ok(res1.runId, 'expected non-empty run ID');
+    const run1 = await startOp1.workflowHandle();
     assert.equal(run1.workflowId, wfId);
-    const run1Id = run1.firstExecutionRunId;
 
     // 2. USE_EXISTING attaches to existing run without applying replacement start input
     const startOp2 = new WithStartWorkflowOperation(workflow, {
@@ -78,9 +82,8 @@ export const feature = new Feature({
       args: [2],
       startWorkflowOperation: startOp2,
     });
-    assert.equal(res2, 'start-1:3');
-    const run2 = (await startOp2.workflowHandle()) as WorkflowHandleWithFirstExecutionRunId<typeof workflow>;
-    assert.equal(run2.firstExecutionRunId, run1Id);
+    assert.equal(res2.value, 'start-1:3');
+    assert.equal(res2.runId, res1.runId);
 
     // 3. FAIL fails on already-running workflow and leaves it untouched
     const startOpFail = new WithStartWorkflowOperation(workflow, {
@@ -114,7 +117,8 @@ export const feature = new Feature({
         args: [5],
         startWorkflowOperation: startOpDedupe,
       });
-      assert.equal(resDedupe, 'start-1:8');
+      assert.equal(resDedupe.value, 'start-1:8');
+      assert.equal(resDedupe.runId, res1.runId);
     }
 
     // 5. Validator rejection returns an error and records no WorkflowExecutionUpdateAccepted event
@@ -131,7 +135,12 @@ export const feature = new Feature({
         args: [-1],
         startWorkflowOperation: startOpReject,
       }),
-      WorkflowUpdateFailedError,
+      (err: unknown) => {
+        assert.ok(err instanceof WorkflowUpdateFailedError);
+        assert.ok(err.cause instanceof ApplicationFailure);
+        assert.equal(err.cause.type, 'InvalidDelta');
+        return true;
+      },
     );
 
     const rejectRun = await startOpReject.workflowHandle();
@@ -146,7 +155,7 @@ export const feature = new Feature({
 
     // Finish wf-1
     await run1.signal(finishSignal);
-    return run1;
+    return Object.assign(run1, { firstExecutionRunId: res1.runId });
   },
   checkResult: async (runner, handle) => {
     const result = await runner.waitForRunResult(handle);

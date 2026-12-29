@@ -2,6 +2,7 @@ package basic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/temporalio/features/harness/go/harness"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
@@ -26,6 +28,9 @@ var Feature = harness.Feature{
 	ExpectRunResult: "start-1:8",
 	Execute: func(ctx context.Context, runner *harness.Runner) (client.WorkflowRun, error) {
 		if reason := updateutil.CheckServerSupportsUpdate(ctx, runner.Client); reason != "" {
+			return nil, runner.Skip(reason)
+		}
+		if reason := checkServerSupportsUpdateWithStart(ctx, runner.Client, runner.Namespace); reason != "" {
 			return nil, runner.Skip(reason)
 		}
 
@@ -50,11 +55,15 @@ var Feature = harness.Feature{
 				WaitForStage: client.WorkflowUpdateStageCompleted,
 			},
 		})
+		if reason := updateWithStartUnsupportedReason(err); reason != "" {
+			return nil, runner.Skip(reason)
+		}
 		runner.Require.NoError(err)
 
 		run1, err := startOp1.Get(ctx)
 		runner.Require.NoError(err)
 		runner.Require.Equal(wfID, run1.GetID())
+		runner.Require.NotEmpty(run1.GetRunID())
 
 		var res string
 		runner.Require.NoError(updateHandle1.Get(ctx, &res))
@@ -161,6 +170,7 @@ var Feature = harness.Feature{
 		}
 		var appErr *temporal.ApplicationError
 		runner.Require.ErrorAs(err, &appErr)
+		runner.Require.Equal("InvalidDelta", appErr.Type())
 
 		rejectRun, err := startOpReject.Get(ctx)
 		runner.Require.NoError(err)
@@ -191,6 +201,28 @@ var Feature = harness.Feature{
 		updateutil.RequireNoUpdateRejectedEvents(ctx, runner)
 		return run1, nil
 	},
+}
+
+func checkServerSupportsUpdateWithStart(ctx context.Context, c client.Client, namespace string) string {
+	_, err := c.WorkflowService().ExecuteMultiOperation(ctx, &workflowservice.ExecuteMultiOperationRequest{
+		Namespace: namespace,
+	})
+	return updateWithStartUnsupportedReason(err)
+}
+
+func updateWithStartUnsupportedReason(err error) string {
+	var (
+		denied        *serviceerror.PermissionDenied
+		unimplemented *serviceerror.Unimplemented
+	)
+	switch {
+	case errors.As(err, &denied):
+		return "server support for update-with-start is disabled; set frontend.enableExecuteMultiOperation=true in dynamic config to enable"
+	case errors.As(err, &unimplemented):
+		return "server does not support update-with-start (ExecuteMultiOperation unimplemented or disabled)"
+	default:
+		return ""
+	}
 }
 
 func validateNonNegative(delta int) error {

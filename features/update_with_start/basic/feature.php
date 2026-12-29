@@ -95,6 +95,7 @@ class FeatureChecker
         Assert::same($handle1->getResult(), 'start-1:1');
         $exec1 = $handle1->getExecution();
         Assert::same($exec1->getID(), $wfId);
+        Assert::notEmpty($exec1->getRunID());
 
         // 2. USE_EXISTING attaches to existing run without applying replacement start input
         $stub2 = $client->newUntypedWorkflowStub(
@@ -175,7 +176,10 @@ class FeatureChecker
                 [-1],
                 ['start-reject'],
             );
-        } catch (WorkflowUpdateException) {
+        } catch (WorkflowUpdateException $e) {
+            $previous = $e->getPrevious();
+            Assert::isInstanceOf($previous, ApplicationFailure::class);
+            Assert::same($previous->getType(), 'InvalidDelta');
             $rejectedAsExpected = true;
         }
         Assert::true($rejectedAsExpected, 'Expected WorkflowUpdateException');

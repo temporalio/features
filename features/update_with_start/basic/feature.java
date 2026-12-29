@@ -121,6 +121,7 @@ public interface feature extends Feature, SimpleWorkflow {
       Assertions.assertEquals("start-1:1", updateHandle1.getResultAsync().get());
       WorkflowExecution exec1 = updateHandle1.getExecution();
       Assertions.assertEquals(wfId, exec1.getWorkflowId());
+      Assertions.assertFalse(exec1.getRunId().isEmpty());
 
       // 2. USE_EXISTING attaches to existing run without applying replacement start input
       var stub2 =
@@ -210,14 +211,17 @@ public interface feature extends Feature, SimpleWorkflow {
                       WorkflowIdConflictPolicy.WORKFLOW_ID_CONFLICT_POLICY_FAIL)
                   .build());
       var startOpReject = new WithStartWorkflowOperation<>(stubReject::run, "start-reject");
-      Assertions.assertThrows(
-          WorkflowUpdateException.class,
-          () ->
-              WorkflowClient.executeUpdateWithStart(
-                  stubReject::add,
-                  -1,
-                  UpdateOptions.newBuilder(String.class).build(),
-                  startOpReject));
+      WorkflowUpdateException rejectEx =
+          Assertions.assertThrows(
+              WorkflowUpdateException.class,
+              () ->
+                  WorkflowClient.executeUpdateWithStart(
+                      stubReject::add,
+                      -1,
+                      UpdateOptions.newBuilder(String.class).build(),
+                      startOpReject));
+      Assertions.assertInstanceOf(ApplicationFailure.class, rejectEx.getCause());
+      Assertions.assertEquals("InvalidDelta", ((ApplicationFailure) rejectEx.getCause()).getType());
 
       var rejectExistingStub = runner.client.newWorkflowStub(MyWorkflow.class, rejectWfId);
       rejectExistingStub.finish();

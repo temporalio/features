@@ -109,6 +109,7 @@ impl Feature for UpdateWithStartBasic {
                 .workflow_run_id()
                 .ok_or_else(|| anyhow::anyhow!("expected workflow run ID on handle1"))?
                 .to_string();
+            ensure!(!run1_id.is_empty(), "expected non-empty run ID");
 
             // 2. USE_EXISTING attaches to existing run without applying replacement start input
             let handle2 = ctx
@@ -206,15 +207,16 @@ impl Feature for UpdateWithStartBasic {
                     .build(),
                 )
                 .await;
-            ensure!(
-                matches!(
-                    reject_res,
-                    Err(WorkflowUpdateWithStartError::Update(
-                        WorkflowUpdateError::Failed(_)
-                    ))
-                ),
-                "expected Update(Failed), got {reject_res:?}"
-            );
+            match reject_res {
+                Err(WorkflowUpdateWithStartError::Update(WorkflowUpdateError::Failed(failure))) => {
+                    ensure!(
+                        failure.message.contains("delta must be non-negative"),
+                        "expected validator failure message, got {:?}",
+                        failure.message
+                    );
+                }
+                other => anyhow::bail!("expected Update(Failed), got {other:?}"),
+            }
 
             let reject_handle = ctx.client.get_workflow_handle::<Workflow>(&reject_wf_id);
             reject_handle

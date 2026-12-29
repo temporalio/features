@@ -81,6 +81,7 @@ class Feature : IFeature
         var run1 = await startOp1.GetHandleAsync();
         Assert.Equal(wfId, run1.Id);
         var run1Id = run1.FirstExecutionRunId;
+        Assert.False(string.IsNullOrEmpty(run1Id));
 
         // 2. USE_EXISTING attaches to existing run without applying replacement start input
         var startOp2 = WithStartWorkflowOperation.Create(
@@ -136,10 +137,12 @@ class Feature : IFeature
                 ExecutionTimeout = TimeSpan.FromMinutes(1),
                 IdConflictPolicy = WorkflowIdConflictPolicy.Fail,
             });
-        await Assert.ThrowsAsync<WorkflowUpdateFailedException>(() =>
+        var rejectEx = await Assert.ThrowsAsync<WorkflowUpdateFailedException>(() =>
             runner.Client.ExecuteUpdateWithStartWorkflowAsync(
                 (MyWorkflow wf) => wf.AddAsync(-1),
                 new(startOpReject)));
+        var appFailure = Assert.IsType<ApplicationFailureException>(rejectEx.InnerException);
+        Assert.Equal("InvalidDelta", appFailure.ErrorType);
 
         var rejectRun = await startOpReject.GetHandleAsync();
         await rejectRun.SignalAsync(wf => wf.FinishAsync());

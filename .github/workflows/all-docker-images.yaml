@@ -1,4 +1,4 @@
-name: Build all language docker images
+name: Docker images
 # TODO: Add SDK repo-ref inputs for languages other than Go and Rust.
 on:
   workflow_call:
@@ -94,7 +94,7 @@ permissions:
   contents: read
 
 jobs:
-  build-go-docker-images:
+  go:
     if: inputs.go-ver || inputs.go-repo-ref
     uses: ./.github/workflows/docker-images.yaml
     secrets: inherit
@@ -106,7 +106,7 @@ jobs:
       do-push: ${{ inputs.do-push }}
       skip-cloud: ${{ inputs.skip-cloud }}
 
-  build-ts-docker-images:
+  ts:
     if: inputs.ts-ver
     uses: ./.github/workflows/docker-images.yaml
     secrets: inherit
@@ -117,7 +117,7 @@ jobs:
       do-push: ${{ inputs.do-push }}
       skip-cloud: ${{ inputs.skip-cloud }}
 
-  build-java-docker-images:
+  java:
     if: inputs.java-ver
     uses: ./.github/workflows/docker-images.yaml
     secrets: inherit
@@ -128,7 +128,7 @@ jobs:
       do-push: ${{ inputs.do-push }}
       skip-cloud: ${{ inputs.skip-cloud }}
 
-  build-python-docker-images:
+  python:
     if: inputs.py-ver
     uses: ./.github/workflows/docker-images.yaml
     secrets: inherit
@@ -139,7 +139,7 @@ jobs:
       do-push: ${{ inputs.do-push }}
       skip-cloud: ${{ inputs.skip-cloud }}
 
-  build-php-docker-images:
+  php:
     if: inputs.php-ver
     uses: ./.github/workflows/docker-images.yaml
     secrets: inherit
@@ -152,7 +152,7 @@ jobs:
       do-push: ${{ inputs.do-push }}
       skip-cloud: ${{ inputs.skip-cloud }}
 
-  build-dotnet-docker-images:
+  dotnet:
     if: inputs.cs-ver
     uses: ./.github/workflows/docker-images.yaml
     secrets: inherit
@@ -163,7 +163,7 @@ jobs:
       do-push: ${{ inputs.do-push }}
       skip-cloud: ${{ inputs.skip-cloud }}
 
-  build-rb-docker-images:
+  rb:
     if: inputs.rb-ver
     uses: ./.github/workflows/docker-images.yaml
     secrets: inherit
@@ -174,7 +174,7 @@ jobs:
       do-push: ${{ inputs.do-push }}
       skip-cloud: ${{ inputs.skip-cloud }}
 
-  build-rs-docker-images:
+  rs:
     if: inputs.rs-ver || inputs.rs-repo-ref
     uses: ./.github/workflows/docker-images.yaml
     secrets: inherit

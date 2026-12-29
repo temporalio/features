@@ -1,4 +1,4 @@
-name: Build docker images
+name: Docker image
 on:
   workflow_call:
     inputs:
@@ -42,8 +42,8 @@ env:
   REPO_PREFIX: temporaliotest
 
 jobs:
-  build-image:
-    name: Build ${{ inputs.lang }} docker image (${{ matrix.arch }})
+  build:
+    name: Build (${{ matrix.arch }})
     # Each platform builds and tests natively; the publish job joins them under one tag.
     strategy:
       matrix:
@@ -181,9 +181,9 @@ jobs:
             exit 1
           fi
 
-  publish-image:
-    name: Publish ${{ inputs.lang }} docker image
-    needs: build-image
+  publish:
+    name: Publish docker image
+    needs: build
     if: inputs.do-push
     runs-on: ubuntu-latest
     steps:
@@ -191,7 +191,7 @@ jobs:
         id: metadata
         env:
           PLATFORMS: ${{ inputs.platforms }}
-          IMAGE_OUTPUTS: ${{ toJSON(needs.build-image.outputs) }}
+          IMAGE_OUTPUTS: ${{ toJSON(needs.build.outputs) }}
         run: |
           # GitHub wraps each architecture's JSON metadata in a string.
           metadata=$(

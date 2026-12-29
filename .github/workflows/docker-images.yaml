@@ -152,34 +152,43 @@ jobs:
           echo "FEATURES_TEST_IMAGE=$image" >> "$GITHUB_ENV"
 
       - name: Test with Dev Server
-        run: docker run --rm -i -v /tmp/temporal-certs:/certs "$FEATURES_TEST_IMAGE"
+        shell: bash
+        run: |
+          bash .github/scripts/run-feature-container.sh docker "$FEATURES_TEST_IMAGE" \
+            -v /tmp/temporal-certs:/certs 2>&1 | tee "$RUNNER_TEMP/feature-test-dev-server.log"
 
       - name: Test with Cloud
         # Only supported in non-fork runs. One platform is enough to check the cloud connection.
         if: ${{ matrix.arch == 'amd64' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == 'temporalio/features') && !inputs.skip-cloud }}
+        shell: bash
         run: |
           max_attempts=3
           attempt=0
-          until [ $attempt -ge $max_attempts ]
-          do
-            docker run --rm -i \
-            -v /tmp/temporal-certs:/certs \
-            --env TEMPORAL_FEATURES_DISABLE_WORKFLOW_COMPLETION_CHECK=true \
-            "$FEATURES_TEST_IMAGE" \
-            --server "$TEMPORAL_CLOUD_ADDRESS" \
-            --namespace "$TEMPORAL_CLOUD_NAMESPACE" \
-            --client-cert-path /certs/client.pem \
-            --client-key-path /certs/client.key && break
+          {
+            until [ "$attempt" -ge "$max_attempts" ]; do
+              bash .github/scripts/run-feature-container.sh docker "$FEATURES_TEST_IMAGE" \
+                -v /tmp/temporal-certs:/certs \
+                --env TEMPORAL_FEATURES_DISABLE_WORKFLOW_COMPLETION_CHECK=true \
+                -- \
+                --server "$TEMPORAL_CLOUD_ADDRESS" \
+                --namespace "$TEMPORAL_CLOUD_NAMESPACE" \
+                --client-cert-path /certs/client.pem \
+                --client-key-path /certs/client.key && break
 
-            attempt=$((attempt + 1))
-            echo "Attempt $attempt/$max_attempts failed. Retrying..."
-            sleep 5
-          done
+              attempt=$((attempt + 1))
+              echo "Attempt $attempt/$max_attempts failed. Retrying..."
+              sleep 5
+            done
+            if [ "$attempt" -ge "$max_attempts" ]; then
+              echo "Failed after $max_attempts attempts"
+              exit 1
+            fi
+          } 2>&1 | tee "$RUNNER_TEMP/feature-test-cloud.log"
 
-          if [ $attempt -ge $max_attempts ]; then
-            echo "Failed after $max_attempts attempts"
-            exit 1
-          fi
+      - uses: ./.github/actions/upload-feature-logs
+        if: failure()
+        with:
+          name: feature-test-logs-image-${{ inputs.lang }}-${{ matrix.arch }}
 
   publish-image:
     name: Publish ${{ inputs.lang }} docker image

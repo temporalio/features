@@ -20,6 +20,7 @@ use temporalio_common::protos::temporal::api::{
 };
 use temporalio_sdk::{
     Runtime, Worker, WorkerOptions,
+    runtime::RuntimeOptions,
     workflow_replayer::{WorkflowReplayer, WorkflowReplayerOptions},
 };
 use tokio_util::sync::CancellationToken;
@@ -44,6 +45,12 @@ pub type Registry = Vec<(&'static str, Box<dyn Feature>)>;
 /// to enable replay of the feature's current execution histories after worker shutdown.
 /// Client-only features can leave worker and replay options unset.
 pub trait Feature {
+    /// Override the worker runtime and use a dedicated connection so the
+    /// heartbeat interval is not inherited from an earlier worker.
+    fn runtime_options(&self) -> Result<Option<RuntimeOptions>> {
+        Ok(None)
+    }
+
     /// Override data conversion, interceptors, or other public client options.
     fn configure_client(&self, client: Client) -> Result<Client> {
         Ok(client)
@@ -156,26 +163,45 @@ pub async fn run(args: impl Iterator<Item = String>, registry: Registry) -> Resu
                 .map(|(_, feature)| feature)
                 .with_context(|| format!("unknown Rust feature {}", selection.name))?;
             ensure!(!cancelled.is_cancelled(), "execution cancelled");
-            if base_client.is_none() {
+            let runtime_options = feature.runtime_options()?;
+            let client = if let Some(client) =
+                base_client.as_ref().filter(|_| runtime_options.is_none())
+            {
+                Client::clone(client)
+            } else {
                 let connection = tokio::select! {
                     result = tokio::time::timeout(Duration::from_secs(20),
                         Connection::connect(connection_options.clone())) => result.context("connection timed out")??,
                     _ = cancelled.cancelled() => bail!("execution cancelled"),
                 };
-                base_client = Some(Client::new(
+                let client = Client::new(
                     connection,
                     ClientOptions::new(options.namespace.clone()).build(),
-                )?);
-            }
+                )?;
+                if runtime_options.is_none() {
+                    base_client = Some(client.clone());
+                }
+                client
+            };
             let ctx = FeatureContext {
-                client: feature.configure_client(base_client.as_ref().unwrap().clone())?,
+                client: feature.configure_client(client)?,
                 name: selection.name.clone(),
                 namespace: options.namespace.clone(),
                 task_queue: selection.task_queue.clone(),
                 nexus_endpoint: selection.nexus_endpoint.clone(),
                 namespace_capabilities: capabilities.clone(),
             };
-            run_feature(&runtime, &**feature, &ctx, &options, &cancelled).await
+            let custom_runtime = runtime_options
+                .map(Runtime::from_current_tokio)
+                .transpose()?;
+            run_feature(
+                custom_runtime.as_ref().unwrap_or(&runtime),
+                &**feature,
+                &ctx,
+                &options,
+                &cancelled,
+            )
+            .await
         };
         let result = catch(result).await;
         let (outcome, message) = match result {

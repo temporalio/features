@@ -25,7 +25,7 @@ from temporalio.api.common.v1 import Payload
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import (
     Client,
-    ClientConfig,
+    ClientConnectConfig,
     RPCError,
     RPCStatusCode,
     WorkflowFailureError,
@@ -54,7 +54,7 @@ def register_feature(
     check_result: Optional[Callable[[Runner, WorkflowHandle], Awaitable[None]]] = None,
     worker_config: WorkerConfig = WorkerConfig(),
     data_converter: DataConverter = DataConverter.default,
-    additional_client_config=ClientConfig(),  # type: ignore
+    additional_client_config: ClientConnectConfig = {},
 ) -> None:
     # No need to register in a sandbox
     if workflow.unsafe.in_sandbox():
@@ -116,7 +116,7 @@ class Feature:
     check_result: Optional[Callable[[Runner, WorkflowHandle], Awaitable[None]]]
     worker_config: Optional[WorkerConfig]
     data_converter: DataConverter
-    additional_client_config: Optional[ClientConfig]
+    additional_client_config: ClientConnectConfig
 
 
 class Runner:

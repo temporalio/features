@@ -72,12 +72,14 @@ async function reappliedAndAccepted(runner: ResetRunner, first: WorkflowHandleWi
   const { original, boundary } = started;
   assert.equal(await original.executeUpdate(add, { args: [2, false], updateId }), 2);
 
+  // Reset to before the original Update, then wait for it without resending it.
   const reset = await resetRun(runner, started);
   await waitForAcceptance(reset);
   assert.equal(await reset.getUpdateHandle<number>(updateId).result(), 2);
   assert.equal(await reset.executeUpdate(add, { args: [5, false], updateId: followUpId }), 7);
   assert.equal(await finishRun(reset), 7);
 
+  // History distinguishes the reapplied Update from the fresh one and proves their order.
   const updates = await readUpdates(reset);
   assert.equal(updates.size, 2);
   const reapplied = updates.get(updateId);
@@ -90,6 +92,7 @@ async function reappliedAndAccepted(runner: ResetRunner, first: WorkflowHandleWi
 }
 
 async function reappliedAndRejected(runner: ResetRunner): Promise<void> {
+  // On the original run, the signal allows Update A to complete but does not allow Update B.
   const started = await startRun(runner);
   const { original, boundary } = started;
   await original.signal(enable);
@@ -109,12 +112,15 @@ async function reappliedAndRejected(runner: ResetRunner): Promise<void> {
   assert.equal(updateA.admitted, 0);
   assert.ok(Number(boundary) < updateA.accepted && updateA.accepted < updateA.completed);
 
+  // Exclude the signal from reapplication so Update A is invalid on the reset run.
   const reset = await resetRun(
     runner,
     started,
     temporal.api.enums.v1.ResetReapplyExcludeType.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL,
   );
   assert.equal(await finishRun(reset), 0);
+
+  // Check the closed run: A was readmitted but never accepted or completed, and B is absent.
   const updates = await readUpdates(reset);
   assert.equal(updates.size, 1);
   const reapplied = updates.get(updateId);
@@ -124,6 +130,7 @@ async function reappliedAndRejected(runner: ResetRunner): Promise<void> {
 }
 
 async function resetBeforeCompletion(runner: ResetRunner): Promise<void> {
+  // Leave the Update accepted but incomplete on the original run.
   const started = await startRun(runner);
   const { original, boundary } = started;
   await original.startUpdate(add, { args: [3, true], updateId, waitForStage: WorkflowUpdateStage.ACCEPTED });
@@ -134,12 +141,14 @@ async function resetBeforeCompletion(runner: ResetRunner): Promise<void> {
   assert.equal(inFlight.admitted, 0);
   assert.equal(inFlight.completed, 0);
 
+  // The same Update must still be incomplete after acceptance on the reset run.
   const reset = await resetRun(runner, started);
   await waitForAcceptance(reset);
   const reapplied = (await readUpdates(reset)).get(updateId);
   assert.ok(reapplied && Number(boundary) < reapplied.admitted && reapplied.admitted < reapplied.accepted);
   assert.equal(reapplied.completed, 0);
 
+  // Release only the reset run and verify that the Update changes state once.
   await reset.signal(release);
   assert.equal(await reset.getUpdateHandle<number>(updateId).result(), 3);
   assert.equal(await finishRun(reset), 3);

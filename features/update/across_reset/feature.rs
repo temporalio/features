@@ -121,12 +121,14 @@ async fn reapplied_and_accepted(ctx: &FeatureContext) -> Result<()> {
     let (original, boundary) = start_run(ctx, "accepted").await?;
     ensure!(update_result(&original, UPDATE, 2).await? == 2);
 
+    // Reset to before the original Update, then wait for it without resending it.
     let reset = reset_run(ctx, &original, boundary, &[]).await?;
     wait_for_acceptance(&reset).await?;
     ensure!(reapplied_result(&reset).await? == 2);
     ensure!(update_result(&reset, FOLLOW_UP, 5).await? == 7);
     ensure!(finish_run(&reset).await? == 7);
 
+    // History distinguishes the reapplied Update from the fresh one and proves their order.
     let updates = read_updates(&reset).await?;
     ensure!(updates.len() == 2);
     let reapplied = updates.get(UPDATE).context("missing reapplied Update")?;
@@ -139,6 +141,7 @@ async fn reapplied_and_accepted(ctx: &FeatureContext) -> Result<()> {
 }
 
 async fn reapplied_and_rejected(ctx: &FeatureContext) -> Result<()> {
+    // On the original run, the signal allows Update A to complete but does not allow Update B.
     let (original, boundary) = start_run(ctx, "rejected").await?;
     original
         .signal(Workflow::enable, (), Default::default())
@@ -174,8 +177,11 @@ async fn reapplied_and_rejected(ctx: &FeatureContext) -> Result<()> {
     ensure!(update_a.admitted == 0);
     ensure!(boundary < update_a.accepted && update_a.accepted < update_a.completed);
 
+    // Exclude the signal from reapplication so Update A is invalid on the reset run.
     let reset = reset_run(ctx, &original, boundary, &[ResetReapplyExcludeType::Signal]).await?;
     ensure!(finish_run(&reset).await? == 0);
+
+    // Check the closed run: A was readmitted but never accepted or completed, and B is absent.
     let updates = read_updates(&reset).await?;
     ensure!(updates.len() == 1 && !updates.contains_key(REJECTED));
     let reapplied = updates.get(UPDATE).context("missing reapplied Update A")?;
@@ -185,6 +191,7 @@ async fn reapplied_and_rejected(ctx: &FeatureContext) -> Result<()> {
 }
 
 async fn reset_before_completion(ctx: &FeatureContext) -> Result<()> {
+    // Leave the Update accepted but incomplete on the original run.
     let (original, boundary) = start_run(ctx, "in-flight").await?;
     original
         .start_update(
@@ -200,6 +207,7 @@ async fn reset_before_completion(ctx: &FeatureContext) -> Result<()> {
     let in_flight = updates.get(UPDATE).context("missing original Update")?;
     ensure!(in_flight.admitted == 0 && in_flight.accepted > boundary && in_flight.completed == 0);
 
+    // The same Update must still be incomplete after acceptance on the reset run.
     let reset = reset_run(ctx, &original, boundary, &[]).await?;
     wait_for_acceptance(&reset).await?;
     let updates = read_updates(&reset).await?;
@@ -207,6 +215,7 @@ async fn reset_before_completion(ctx: &FeatureContext) -> Result<()> {
     ensure!(boundary < reapplied.admitted && reapplied.admitted < reapplied.accepted);
     ensure!(reapplied.completed == 0);
 
+    // Release only the reset run and verify that the Update changes state once.
     reset
         .signal(Workflow::release, (), Default::default())
         .await?;

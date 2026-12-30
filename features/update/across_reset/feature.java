@@ -97,6 +97,7 @@ public interface feature extends Feature {
       var original = bind(runner, started.run());
       Assertions.assertEquals(2, updateResult(original, UPDATE, 2));
 
+      // Reset to before the original Update, then wait for it without resending it.
       var reset = resetRun(runner, started);
       var stub = bind(runner, reset);
       waitForAcceptance(runner, reset);
@@ -104,6 +105,7 @@ public interface feature extends Feature {
       Assertions.assertEquals(7, updateResult(stub, FOLLOW_UP, 5));
       Assertions.assertEquals(7, finishRun(stub));
 
+      // History distinguishes the reapplied Update from the fresh one and proves their order.
       var updates = readUpdates(runner, reset);
       Assertions.assertEquals(Set.of(UPDATE, FOLLOW_UP), updates.keySet());
       var reapplied = updates.get(UPDATE);
@@ -117,6 +119,7 @@ public interface feature extends Feature {
     }
 
     private static void reappliedAndRejected(Runner runner) throws Exception {
+      // On the original run, the signal allows Update A to complete but does not allow Update B.
       var started = startRun(runner);
       var original = bind(runner, started.run());
       original.signal("enable");
@@ -139,9 +142,12 @@ public interface feature extends Feature {
       Assertions.assertTrue(
           started.boundary() < updateA.accepted && updateA.accepted < updateA.completed);
 
+      // Exclude the signal from reapplication so Update A is invalid on the reset run.
       var reset =
           resetRun(runner, started, ResetReapplyExcludeType.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL);
       Assertions.assertEquals(0, finishRun(bind(runner, reset)));
+
+      // Check the closed run: A was readmitted but never accepted or completed, and B is absent.
       var updates = readUpdates(runner, reset);
       Assertions.assertEquals(Set.of(UPDATE), updates.keySet());
       var reapplied = updates.get(UPDATE);
@@ -151,6 +157,7 @@ public interface feature extends Feature {
     }
 
     private static Run resetBeforeCompletion(Runner runner) throws Exception {
+      // Leave the Update accepted but incomplete on the original run.
       var started = startRun(runner);
       var original = bind(runner, started.run());
       original.startUpdate(updateOptions(UPDATE, WorkflowUpdateStage.ACCEPTED), 3, true);
@@ -161,6 +168,7 @@ public interface feature extends Feature {
       Assertions.assertTrue(started.boundary() < inFlight.accepted);
       Assertions.assertEquals(0, inFlight.completed);
 
+      // The same Update must still be incomplete after acceptance on the reset run.
       var reset = resetRun(runner, started);
       var stub = bind(runner, reset);
       waitForAcceptance(runner, reset);
@@ -170,6 +178,7 @@ public interface feature extends Feature {
           started.boundary() < reapplied.admitted && reapplied.admitted < reapplied.accepted);
       Assertions.assertEquals(0, reapplied.completed);
 
+      // Release only the reset run and verify that the Update changes state once.
       stub.signal("release");
       Assertions.assertEquals(3, reappliedResult(stub));
       Assertions.assertEquals(3, finishRun(stub));

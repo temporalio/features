@@ -66,12 +66,14 @@ class UpdateAcrossResetChecks
     original, boundary = start_run(client, task_queue)
     assert_equal(2, original.execute_update(Workflow.add, 2, false, id: UPDATE_ID))
 
+    # Reset to before the original Update, then wait for it without resending it.
     reset = reset_run(client, original, boundary)
     wait_for_acceptance(reset)
     assert_equal(2, reset.update_handle(UPDATE_ID).result)
     assert_equal(7, reset.execute_update(Workflow.add, 5, false, id: FOLLOW_UP_ID))
     assert_equal(7, finish_run(reset))
 
+    # History distinguishes the reapplied Update from the fresh one and proves their order.
     updates = read_updates(reset)
     assert_equal([UPDATE_ID, FOLLOW_UP_ID].sort, updates.keys.sort)
     reapplied = updates.fetch(UPDATE_ID)
@@ -83,6 +85,7 @@ class UpdateAcrossResetChecks
   end
 
   def self.reapplied_and_rejected(client, task_queue)
+    # On the original run, the signal allows Update A to complete but does not allow Update B.
     original, boundary = start_run(client, task_queue)
     original.signal(Workflow.enable)
     wait_until('enable signal was not processed') { original.query(Workflow.enabled) }
@@ -94,8 +97,11 @@ class UpdateAcrossResetChecks
     assert_equal(0, update_a.admitted)
     assert_equal(true, boundary < update_a.accepted && update_a.accepted < update_a.completed)
 
+    # Exclude the signal from reapplication so Update A is invalid on the reset run.
     reset = reset_run(client, original, boundary, :RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL)
     assert_equal(0, finish_run(reset))
+
+    # Check the closed run: A was readmitted but never accepted or completed, and B is absent.
     updates = read_updates(reset)
     assert_equal([UPDATE_ID], updates.keys)
     reapplied = updates.fetch(UPDATE_ID)
@@ -105,6 +111,7 @@ class UpdateAcrossResetChecks
   end
 
   def self.reset_before_completion(client, task_queue)
+    # Leave the Update accepted but incomplete on the original run.
     original, boundary = start_run(client, task_queue)
     original.start_update(Workflow.add, 3, true,
                           wait_for_stage: Temporalio::Client::WorkflowUpdateWaitStage::ACCEPTED, id: UPDATE_ID)
@@ -115,12 +122,14 @@ class UpdateAcrossResetChecks
     assert_equal(true, in_flight.accepted > boundary)
     assert_equal(0, in_flight.completed)
 
+    # The same Update must still be incomplete after acceptance on the reset run.
     reset = reset_run(client, original, boundary)
     wait_for_acceptance(reset)
     reapplied = read_updates(reset).fetch(UPDATE_ID)
     assert_equal(true, boundary < reapplied.admitted && reapplied.admitted < reapplied.accepted)
     assert_equal(0, reapplied.completed)
 
+    # Release only the reset run and verify that the Update changes state once.
     reset.signal(Workflow.release)
     assert_equal(3, reset.update_handle(UPDATE_ID).result)
     assert_equal(3, finish_run(reset))

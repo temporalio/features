@@ -82,6 +82,7 @@ async def reapplied_and_accepted(runner: Runner, first: WorkflowHandle) -> None:
         await original.execute_update(Workflow.add, args=[2, False], id=UPDATE_ID) == 2
     )
 
+    # Reset to before the original Update, then wait for it without resending it.
     reset = await reset_run(runner, original, boundary)
     await wait_for_acceptance(reset)
     assert await reset.get_update_handle(UPDATE_ID).result() == 2
@@ -90,6 +91,7 @@ async def reapplied_and_accepted(runner: Runner, first: WorkflowHandle) -> None:
     )
     assert await finish_run(reset) == 7
 
+    # History distinguishes the reapplied Update from the fresh one and proves their order.
     updates = await read_updates(reset)
     assert updates.keys() == {UPDATE_ID, FOLLOW_UP_ID}
     reapplied, fresh = updates[UPDATE_ID], updates[FOLLOW_UP_ID]
@@ -99,6 +101,7 @@ async def reapplied_and_accepted(runner: Runner, first: WorkflowHandle) -> None:
 
 
 async def reapplied_and_rejected(runner: Runner) -> None:
+    # On the original run, the signal allows Update A to complete but does not allow Update B.
     original, boundary = await start_run(runner)
     await original.signal(Workflow.enable)
     async with asyncio.timeout(30):
@@ -121,6 +124,7 @@ async def reapplied_and_rejected(runner: Runner) -> None:
     assert update_a.admitted == 0
     assert boundary < update_a.accepted < update_a.completed
 
+    # Exclude the signal from reapplication so Update A is invalid on the reset run.
     reset = await reset_run(
         runner,
         original,
@@ -128,6 +132,8 @@ async def reapplied_and_rejected(runner: Runner) -> None:
         ResetReapplyExcludeType.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL,
     )
     assert await finish_run(reset) == 0
+
+    # Check the closed run: A was readmitted but never accepted or completed, and B is absent.
     updates = await read_updates(reset)
     assert updates.keys() == {UPDATE_ID}
     reapplied = updates[UPDATE_ID]
@@ -136,6 +142,7 @@ async def reapplied_and_rejected(runner: Runner) -> None:
 
 
 async def reset_before_completion(runner: Runner) -> None:
+    # Leave the Update accepted but incomplete on the original run.
     original, boundary = await start_run(runner)
     await original.start_update(
         Workflow.add,
@@ -149,12 +156,14 @@ async def reset_before_completion(runner: Runner) -> None:
     assert in_flight.admitted == in_flight.completed == 0
     assert in_flight.accepted > boundary
 
+    # The same Update must still be incomplete after acceptance on the reset run.
     reset = await reset_run(runner, original, boundary)
     await wait_for_acceptance(reset)
     reapplied = (await read_updates(reset))[UPDATE_ID]
     assert boundary < reapplied.admitted < reapplied.accepted
     assert reapplied.completed == 0
 
+    # Release only the reset run and verify that the Update changes state once.
     await reset.signal(Workflow.release)
     assert await reset.get_update_handle(UPDATE_ID).result() == 3
     assert await finish_run(reset) == 3

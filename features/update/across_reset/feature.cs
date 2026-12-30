@@ -91,12 +91,14 @@ class Feature : IFeature
         var (original, boundary) = await StartRunAsync(runner);
         Assert.Equal(2, await original.ExecuteUpdateAsync(wf => wf.AddAsync(2, false), new(UpdateId)));
 
+        // Reset to before the original Update, then wait for it without resending it.
         var reset = await ResetRunAsync(runner, original, boundary);
         await WaitForAcceptanceAsync(reset);
         Assert.Equal(2, await reset.GetUpdateHandle<int>(UpdateId).GetResultAsync());
         Assert.Equal(7, await reset.ExecuteUpdateAsync(wf => wf.AddAsync(5, false), new(FollowUpId)));
         Assert.Equal(7, await FinishRunAsync(reset));
 
+        // History distinguishes the reapplied Update from the fresh one and proves their order.
         var updates = await ReadUpdatesAsync(reset);
         Assert.Equal(2, updates.Count);
         var reapplied = updates[UpdateId];
@@ -109,6 +111,7 @@ class Feature : IFeature
 
     private static async Task ReappliedAndRejectedAsync(Runner runner)
     {
+        // On the original run, the signal allows Update A to complete but does not allow Update B.
         var (original, boundary) = await StartRunAsync(runner);
         await original.SignalAsync(wf => wf.EnableAsync());
         using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
@@ -128,8 +131,11 @@ class Feature : IFeature
         Assert.Equal(0, updateA.Admitted);
         Assert.True(boundary < updateA.Accepted && updateA.Accepted < updateA.Completed);
 
+        // Exclude the signal from reapplication so Update A is invalid on the reset run.
         var reset = await ResetRunAsync(runner, original, boundary, ResetReapplyExcludeType.Signal);
         Assert.Equal(0, await FinishRunAsync(reset));
+
+        // Check the closed run: A was readmitted but never accepted or completed, and B is absent.
         var updates = await ReadUpdatesAsync(reset);
         Assert.Single(updates);
         var reapplied = updates[UpdateId];
@@ -140,6 +146,7 @@ class Feature : IFeature
 
     private static async Task<WorkflowHandle> ResetBeforeCompletionAsync(Runner runner)
     {
+        // Leave the Update accepted but incomplete on the original run.
         var (original, boundary) = await StartRunAsync(runner);
         await original.StartUpdateAsync(wf => wf.AddAsync(3, true),
             new(WorkflowUpdateStage.Accepted) { Id = UpdateId });
@@ -150,12 +157,14 @@ class Feature : IFeature
         Assert.True(inFlight.Accepted > boundary);
         Assert.Equal(0, inFlight.Completed);
 
+        // The same Update must still be incomplete after acceptance on the reset run.
         var reset = await ResetRunAsync(runner, original, boundary);
         await WaitForAcceptanceAsync(reset);
         var reapplied = (await ReadUpdatesAsync(reset))[UpdateId];
         Assert.True(boundary < reapplied.Admitted && reapplied.Admitted < reapplied.Accepted);
         Assert.Equal(0, reapplied.Completed);
 
+        // Release only the reset run and verify that the Update changes state once.
         await reset.SignalAsync(wf => wf.ReleaseAsync());
         Assert.Equal(3, await reset.GetUpdateHandle<int>(UpdateId).GetResultAsync());
         Assert.Equal(3, await FinishRunAsync(reset));

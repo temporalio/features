@@ -100,12 +100,14 @@ class FeatureChecker
         [$original, $boundary] = $this->startRun($client, $feature);
         Assert::same($this->updateResult($original, self::UPDATE, 2), 2);
 
+        // Reset to before the original Update, then wait for it without resending it.
         $reset = $this->resetRun($client, $state, $original, $boundary);
         $this->waitForAcceptance($client, $reset);
         Assert::same($reset->getUpdateHandle(self::UPDATE)->getResult(30), 2);
         Assert::same($this->updateResult($reset, self::FOLLOW_UP, 5), 7);
         Assert::same($this->finishRun($reset), 7);
 
+        // History distinguishes the reapplied Update from the fresh one and proves their order.
         $updates = $this->readUpdates($client, $reset);
         Assert::count($updates, 2);
         $reapplied = $updates[self::UPDATE];
@@ -120,6 +122,7 @@ class FeatureChecker
 
     private function reappliedAndRejected(WorkflowClientInterface $client, State $state, Feature $feature): void
     {
+        // On the original run, the signal allows Update A to complete but does not allow Update B.
         [$original, $boundary] = $this->startRun($client, $feature);
         $original->signal('enable');
         $deadline = microtime(true) + 30;
@@ -143,6 +146,7 @@ class FeatureChecker
         Assert::greaterThan($updateA['accepted'], $boundary);
         Assert::greaterThan($updateA['completed'], $updateA['accepted']);
 
+        // Exclude the signal from reapplication so Update A is invalid on the reset run.
         $reset = $this->resetRun(
             $client,
             $state,
@@ -151,6 +155,8 @@ class FeatureChecker
             ResetReapplyExcludeType::RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL,
         );
         Assert::same($this->finishRun($reset), 0);
+
+        // Check the closed run: A was readmitted but never accepted or completed, and B is absent.
         $updates = $this->readUpdates($client, $reset);
         Assert::same(array_keys($updates), [self::UPDATE]);
         $reapplied = $updates[self::UPDATE];
@@ -161,6 +167,7 @@ class FeatureChecker
 
     private function resetBeforeCompletion(WorkflowClientInterface $client, State $state, Feature $feature): void
     {
+        // Leave the Update accepted but incomplete on the original run.
         [$original, $boundary] = $this->startRun($client, $feature);
         $original->startUpdate(
             UpdateOptions::new('add', LifecycleStage::StageAccepted)->withUpdateId(self::UPDATE),
@@ -174,6 +181,7 @@ class FeatureChecker
         Assert::greaterThan($inFlight['accepted'], $boundary);
         Assert::same($inFlight['completed'], 0);
 
+        // The same Update must still be incomplete after acceptance on the reset run.
         $reset = $this->resetRun($client, $state, $original, $boundary);
         $this->waitForAcceptance($client, $reset);
         $reapplied = $this->readUpdates($client, $reset)[self::UPDATE];
@@ -181,6 +189,7 @@ class FeatureChecker
         Assert::greaterThan($reapplied['accepted'], $reapplied['admitted']);
         Assert::same($reapplied['completed'], 0);
 
+        // Release only the reset run and verify that the Update changes state once.
         $reset->signal('release');
         Assert::same($reset->getUpdateHandle(self::UPDATE)->getResult(30), 3);
         Assert::same($this->finishRun($reset), 3);

@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id 'java'
     id 'com.diffplug.spotless' version '7.2.1'
@@ -22,6 +24,7 @@ spotless {
     ratchetFrom 'origin/main'
     java {
         googleJavaFormat('1.17.0')
+        targetExclude 'build/generated/**'
     }
 }
 
@@ -46,10 +49,46 @@ dependencies {
     implementation 'org.reflections:reflections:0.10.2'
 }
 
+def featureSources = fileTree('features') { include '**/feature.java' }
+def generatedFeaturesDir = layout.buildDirectory.dir('generated/sources/features/java/main')
+def generateFeatureRegistry = tasks.register('generateFeatureRegistry') {
+    inputs.files(featureSources, fileTree('features') { include '**/config.json' })
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(generatedFeaturesDir)
+
+    doLast {
+        def json = new JsonSlurper()
+        def sources = []
+        featureSources.visit { source ->
+            if (!source.directory) {
+                def config = new File(source.file.parentFile, 'config.json')
+                if (!config.isFile() || json.parse(config).crossLanguage != true) {
+                    sources.add(source.relativePath)
+                }
+            }
+        }
+        def implementations = sources.sort { it.pathString }.collect { path ->
+            "        ${path.parent.pathString.replace('/', '.')}.feature.Impl.class"
+        }
+        def arguments = implementations ? "\n${implementations.join(',\n')}" : ''
+        def registry = generatedFeaturesDir.get().file('io/temporal/sdkfeatures/FeatureRegistry.java').asFile
+        registry.parentFile.mkdirs()
+        registry.setText("""package io.temporal.sdkfeatures;
+
+final class FeatureRegistry {
+  static PreparedFeature[] all() {
+    return PreparedFeature.prepareFeatures(${arguments});
+  }
+}
+""", 'UTF-8')
+    }
+}
+
 sourceSets {
     main {
         java {
             srcDirs = ['features', 'harness/java']
+            srcDir(generateFeatureRegistry)
         }
         // Use the same dirs for resources
         resources {

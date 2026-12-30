@@ -105,6 +105,9 @@ impl Feature for AcrossReset {
 
     fn execute<'a>(&'a self, ctx: &'a FeatureContext) -> FeatureFuture<'a> {
         Box::pin(async move {
+            // 1. Reapplied and accepted (delta 2)
+            // 2. Reapplied and rejected (delta -2)
+            // 3. Reset before Update completion (delta 3)
             for (delta, reject, blocked) in [(2, false, false), (-2, true, false), (3, false, true)]
             {
                 let workflow_id = format!("{}-{delta}", ctx.task_queue);
@@ -129,6 +132,7 @@ impl Feature for AcrossReset {
                     e.event_type() == EventType::WorkflowTaskCompleted
                 })
                 .await?;
+                // 2. Enable Update A on the original run.
                 if reject {
                     original
                         .signal(Workflow::enable, (), Default::default())
@@ -144,6 +148,7 @@ impl Feature for AcrossReset {
                     })
                     .await??;
                 }
+                // 3. Start the blocked Update and leave it incomplete.
                 let handle = original
                     .start_update(
                         Workflow::add,
@@ -156,6 +161,7 @@ impl Feature for AcrossReset {
                 if !blocked {
                     ensure!(handle.get_result(RpcOptions::default()).await? == delta);
                 }
+                // 2. Verify that the original run rejects Update B.
                 if reject {
                     let outcome = original
                         .execute_update(
@@ -187,6 +193,7 @@ impl Feature for AcrossReset {
                             reason: "verify Update reapplication".to_owned(),
                             request_id: format!("reset-{workflow_id}"),
                             workflow_task_finish_event_id: boundary,
+                            // 2. Exclude the enable signal so the reset run rejects Update A.
                             reset_reapply_exclude_types: if reject {
                                 vec![ResetReapplyExcludeType::Signal.into()]
                             } else {
@@ -210,6 +217,7 @@ impl Feature for AcrossReset {
                         )
                     })
                     .await?;
+                    // 3. Verify the Update is still pending before releasing it on the reset run.
                     if blocked {
                         check_history(&reset, Some((boundary, original_id)), false, false, false)
                             .await?;
@@ -225,6 +233,7 @@ impl Feature for AcrossReset {
                             == delta
                     );
                 }
+                // 1. Send a fresh Update after the reapplied Update completes.
                 if follow_up {
                     expected += 5;
                     ensure!(

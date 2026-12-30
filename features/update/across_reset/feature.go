@@ -75,8 +75,11 @@ func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error)
 		delta           int
 		reject, blocked bool
 	}{
+		// 1. Reapplied and accepted
 		{delta: 2},
+		// 2. Reapplied and rejected
 		{delta: -2, reject: true},
+		// 3. Reset before Update completion
 		{delta: 3, blocked: true},
 	} {
 		original, err := r.ExecuteDefault(ctx)
@@ -87,10 +90,12 @@ func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error)
 		r.Require.NoError(err)
 
 		stage := client.WorkflowUpdateStageCompleted
+		// 2. Enable Update A on the original run.
 		if scenario.reject {
 			r.Require.NoError(r.Client.SignalWorkflow(ctx, original.GetID(), original.GetRunID(), "enable", nil))
 			r.Require.NoError(r.QueryUntilEventually(ctx, original, "enabled", true, 100*time.Millisecond, waitTimeout))
 		}
+		// 3. Wait for acceptance without completing the Update.
 		if scenario.blocked {
 			stage = client.WorkflowUpdateStageAccepted
 		}
@@ -99,6 +104,7 @@ func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error)
 		if !scenario.blocked {
 			checkUpdateResult(ctx, r, handle, scenario.delta)
 		}
+		// 2. Verify that the original run rejects Update B.
 		if scenario.reject {
 			handle, err := startUpdate(ctx, r, original, rejectedID, client.WorkflowUpdateStageCompleted, 0, false)
 			r.Require.NoError(err)
@@ -109,6 +115,7 @@ func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error)
 		checkHistory(ctx, r, original, nil, 0, stage == client.WorkflowUpdateStageCompleted, false, false)
 
 		var excludes []enumspb.ResetReapplyExcludeType
+		// 2. Exclude the enable signal so the reset run rejects Update A.
 		if scenario.reject {
 			excludes = []enumspb.ResetReapplyExcludeType{enumspb.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL}
 		}
@@ -131,6 +138,7 @@ func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error)
 				return e.GetWorkflowExecutionUpdateAcceptedEventAttributes().GetProtocolInstanceId() == updateID
 			}, waitTimeout)
 			r.Require.NoError(err)
+			// 3. Verify the Update is still pending before releasing it on the reset run.
 			if scenario.blocked {
 				checkHistory(ctx, r, resetRun, original, boundary.GetEventId(), false, false, false)
 				r.Require.NoError(r.Client.SignalWorkflow(ctx, resetRun.GetID(), resetRun.GetRunID(), "release", nil))
@@ -141,6 +149,7 @@ func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error)
 			checkUpdateResult(ctx, r, handle, scenario.delta)
 			expected = scenario.delta
 		}
+		// 1. Send a fresh Update after the reapplied Update completes.
 		if followUp {
 			const followUpDelta = 5
 			handle, err := startUpdate(ctx, r, resetRun, followUpID, client.WorkflowUpdateStageCompleted, followUpDelta, false)

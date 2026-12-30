@@ -70,6 +70,9 @@ class Workflow:
 
 
 async def check_result(runner: Runner, first: WorkflowHandle) -> None:
+    # 1. Reapplied and accepted (delta 2)
+    # 2. Reapplied and rejected (delta -2)
+    # 3. Reset before Update completion (delta 3)
     for delta in (2, -2, 3):
         reject = delta < 0
         blocked = delta == 3
@@ -82,11 +85,13 @@ async def check_result(runner: Runner, first: WorkflowHandle) -> None:
         boundary = await wait_for_event(
             original, lambda e: e.HasField("workflow_task_completed_event_attributes")
         )
+        # 2. Enable Update A on the original run.
         if reject:
             await original.signal(Workflow.enable)
             async with asyncio.timeout(10):
                 while not await original.query(Workflow.is_enabled):
                     await asyncio.sleep(0.1)
+        # 3. Wait for acceptance without completing the Update.
         if blocked:
             await original.start_update(
                 Workflow.add,
@@ -101,6 +106,7 @@ async def check_result(runner: Runner, first: WorkflowHandle) -> None:
                 )
                 == delta
             )
+        # 2. Verify that the original run rejects Update B.
         if reject:
             try:
                 await original.execute_update(
@@ -122,6 +128,7 @@ async def check_result(runner: Runner, first: WorkflowHandle) -> None:
                 reason="verify Update reapplication",
                 request_id=str(uuid.uuid4()),
                 workflow_task_finish_event_id=boundary,
+                # 2. Exclude the enable signal so the reset run rejects Update A.
                 reset_reapply_exclude_types=(
                     [ResetReapplyExcludeType.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL]
                     if reject
@@ -142,12 +149,14 @@ async def check_result(runner: Runner, first: WorkflowHandle) -> None:
                     == UPDATE_ID
                 ),
             )
+            # 3. Verify the Update is still pending before releasing it on the reset run.
             if blocked:
                 await check_history(
                     handle, completed=False, rejected=False, marker=marker
                 )
                 await handle.signal(Workflow.release)
             assert await handle.get_update_handle(UPDATE_ID).result() == delta
+        # 1. Send a fresh Update after the reapplied Update completes.
         if follow_up:
             expected += 5
             assert (

@@ -85,6 +85,9 @@ public interface feature extends Feature {
     @Override
     public Run execute(Runner runner) throws Exception {
       Run resetRun = null;
+      // 1. Reapplied and accepted (delta 2)
+      // 2. Reapplied and rejected (delta -2)
+      // 3. Reset before Update completion (delta 3)
       for (int delta : new int[] {2, -2, 3}) {
         boolean reject = delta < 0;
         boolean blocked = delta == 3;
@@ -95,6 +98,7 @@ public interface feature extends Feature {
             runner.client.newUntypedWorkflowStub(original.execution, Optional.empty());
         long boundary =
             waitForEvent(runner, original, HistoryEvent::hasWorkflowTaskCompletedEventAttributes);
+        // 2. Enable Update A on the original run.
         if (reject) {
           stub.signal("enable");
           long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
@@ -103,10 +107,12 @@ public interface feature extends Feature {
             Thread.sleep(100);
           }
         }
+        // 3. Start the blocked Update and leave it incomplete.
         var update = stub.startUpdate(updateOptions(UPDATE, blocked), delta, blocked);
         if (!blocked) {
           Assertions.assertEquals(delta, update.getResult(10, TimeUnit.SECONDS));
         }
+        // 2. Verify that the original run rejects Update B.
         if (reject) {
           var error =
               Assertions.assertThrows(
@@ -125,6 +131,7 @@ public interface feature extends Feature {
                 .setReason("verify Update reapplication")
                 .setRequestId(UUID.randomUUID().toString())
                 .setWorkflowTaskFinishEventId(boundary);
+        // 2. Exclude the enable signal so the reset run rejects Update A.
         if (reject) {
           request.addResetReapplyExcludeTypes(
               ResetReapplyExcludeType.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL);
@@ -146,6 +153,7 @@ public interface feature extends Feature {
                   UPDATE.equals(
                       e.getWorkflowExecutionUpdateAcceptedEventAttributes()
                           .getProtocolInstanceId()));
+          // 3. Verify the Update is still pending before releasing it on the reset run.
           if (blocked) {
             checkHistory(runner, resetRun, originalId, boundary, false, false, false);
             resetStub.signal("release");
@@ -154,6 +162,7 @@ public interface feature extends Feature {
               delta,
               resetStub.getUpdateHandle(UPDATE, Integer.class).getResult(10, TimeUnit.SECONDS));
         }
+        // 1. Send a fresh Update after the reapplied Update completes.
         if (followUp) {
           expected += 5;
           Assertions.assertEquals(

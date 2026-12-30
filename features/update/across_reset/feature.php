@@ -88,6 +88,9 @@ class FeatureChecker
     #[Check]
     public function check(WorkflowClientInterface $client, State $state, Feature $feature): void
     {
+        // 1. Reapplied and accepted (delta 2)
+        // 2. Reapplied and rejected (delta -2)
+        // 3. Reset before Update completion (delta 3)
         foreach ([[2, false, false], [-2, true, false], [3, false, true]] as [$delta, $reject, $blocked]) {
             $stub = $client->newUntypedWorkflowStub('Workflow', WorkflowOptions::new()
                 ->withTaskQueue($feature->taskQueue)
@@ -97,6 +100,7 @@ class FeatureChecker
             $boundary = $this->waitForEvent($client, $original, static fn($e): bool =>
                 $e->hasWorkflowTaskCompletedEventAttributes());
 
+            // 2. Enable Update A on the original run.
             if ($reject) {
                 $stub->signal('enable');
                 $deadline = microtime(true) + 10;
@@ -105,6 +109,7 @@ class FeatureChecker
                     usleep(100_000);
                 }
             }
+            // 3. Start the blocked Update and leave it incomplete.
             $handle = $stub->startUpdate(
                 UpdateOptions::new('add', $blocked ? LifecycleStage::StageAccepted : LifecycleStage::StageCompleted)
                     ->withUpdateId(self::UPDATE),
@@ -114,6 +119,7 @@ class FeatureChecker
             if (!$blocked) {
                 Assert::same($handle->getResult(10), $delta);
             }
+            // 2. Verify that the original run rejects Update B.
             if ($reject) {
                 try {
                     $stub->startUpdate(UpdateOptions::new('add', LifecycleStage::StageCompleted)
@@ -131,6 +137,7 @@ class FeatureChecker
                 ->setReason('verify Update reapplication')
                 ->setRequestId(Uuid::uuid4()->toString())
                 ->setWorkflowTaskFinishEventId($boundary)
+                // 2. Exclude the enable signal so the reset run rejects Update A.
                 ->setResetReapplyExcludeTypes($reject ? [ResetReapplyExcludeType::RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL] : []);
             $runId = $client->getServiceClient()->ResetWorkflowExecution($request)->getRunId();
             Assert::notEmpty($runId);
@@ -143,12 +150,14 @@ class FeatureChecker
             if (!$reject) {
                 $this->waitForEvent($client, $reset, static fn($e): bool =>
                     $e->getWorkflowExecutionUpdateAcceptedEventAttributes()?->getProtocolInstanceId() === self::UPDATE);
+                // 3. Verify the Update is still pending before releasing it on the reset run.
                 if ($blocked) {
                     $this->checkHistory($client, $reset, false, false, $boundary, $original->getRunID());
                     $resetStub->signal('release');
                 }
                 Assert::same($resetStub->getUpdateHandle(self::UPDATE)->getResult(10), $delta);
             }
+            // 1. Send a fresh Update after the reapplied Update completes.
             if ($followUp) {
                 $expected += 5;
                 $update = $resetStub->startUpdate(

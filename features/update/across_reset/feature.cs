@@ -82,6 +82,9 @@ class Feature : IFeature
     public async Task<WorkflowHandle?> ExecuteAsync(Runner runner)
     {
         WorkflowHandle? resetHandle = null;
+        // 1. Reapplied and accepted (delta 2)
+        // 2. Reapplied and rejected (delta -2)
+        // 3. Reset before Update completion (delta 3)
         foreach (var delta in new[] { 2, -2, 3 })
         {
             var reject = delta < 0;
@@ -92,6 +95,7 @@ class Feature : IFeature
             Assert.False(string.IsNullOrEmpty(originalId));
             var original = runner.Client.GetWorkflowHandle<MyWorkflow, int>(started.Id, originalId);
             var boundary = await WaitForEventAsync(original, e => e.WorkflowTaskCompletedEventAttributes != null);
+            // 2. Enable Update A on the original run.
             if (reject)
             {
                 await original.SignalAsync(wf => wf.EnableAsync());
@@ -101,6 +105,7 @@ class Feature : IFeature
                     await Task.Delay(100, timeout.Token);
                 }
             }
+            // 3. Wait for acceptance without completing the Update.
             if (blocked)
             {
                 await original.StartUpdateAsync(wf => wf.AddAsync(delta, true),
@@ -111,6 +116,7 @@ class Feature : IFeature
                 Assert.Equal(delta, await original.ExecuteUpdateAsync(
                     wf => wf.AddAsync(delta, false), new(UpdateId)));
             }
+            // 2. Verify that the original run rejects Update B.
             if (reject)
             {
                 var error = await Assert.ThrowsAsync<WorkflowUpdateFailedException>(() =>
@@ -127,6 +133,7 @@ class Feature : IFeature
                 RequestId = Guid.NewGuid().ToString(),
                 WorkflowTaskFinishEventId = boundary,
             };
+            // 2. Exclude the enable signal so the reset run rejects Update A.
             if (reject)
             {
                 request.ResetReapplyExcludeTypes.Add(ResetReapplyExcludeType.Signal);
@@ -143,6 +150,7 @@ class Feature : IFeature
             {
                 await WaitForEventAsync(handle,
                     e => e.WorkflowExecutionUpdateAcceptedEventAttributes?.ProtocolInstanceId == UpdateId);
+                // 3. Verify the Update is still pending before releasing it on the reset run.
                 if (blocked)
                 {
                     await CheckHistoryAsync(handle, completed: false, rejected: false, marker);
@@ -150,6 +158,7 @@ class Feature : IFeature
                 }
                 Assert.Equal(delta, await handle.GetUpdateHandle<int>(UpdateId).GetResultAsync());
             }
+            // 1. Send a fresh Update after the reapplied Update completes.
             if (followUp)
             {
                 expected += 5;

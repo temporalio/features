@@ -57,6 +57,9 @@ class UpdateAcrossResetChecks
   Workflow = UpdateAcrossResetWorkflow
 
   def self.run(client, task_queue)
+    # 1. Reapplied and accepted (delta 2)
+    # 2. Reapplied and rejected (delta -2)
+    # 3. Reset before Update completion (delta 3)
     [2, -2, 3].map { |delta| run_scenario(client, task_queue, delta) }.last
   end
 
@@ -70,16 +73,19 @@ class UpdateAcrossResetChecks
       original.fetch_history_events.find(&:workflow_task_completed_event_attributes)
     end.event_id
 
+    # 2. Enable Update A on the original run.
     if reject
       original.signal(Workflow.enable)
       wait_until('enable signal was not processed') { original.query(Workflow.enabled) }
     end
+    # 3. Wait for acceptance without completing the Update.
     if blocked
       original.start_update(Workflow.add, delta, true,
                             wait_for_stage: Temporalio::Client::WorkflowUpdateWaitStage::ACCEPTED, id: UPDATE_ID)
     else
       assert_equal(delta, original.execute_update(Workflow.add, delta, false, id: UPDATE_ID))
     end
+    # 2. Verify that the original run rejects Update B.
     check_original_rejection(original) if reject
     check_history(original, completed: !blocked, rejected: false)
 
@@ -91,6 +97,7 @@ class UpdateAcrossResetChecks
       reason: 'verify Update reapplication',
       request_id: SecureRandom.uuid,
       workflow_task_finish_event_id: boundary,
+      # 2. Exclude the enable signal so the reset run rejects Update A.
       reset_reapply_exclude_types: reject ? [:RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL] : []
     )
     reset_id = client.workflow_service.reset_workflow_execution(request).run_id
@@ -106,12 +113,14 @@ class UpdateAcrossResetChecks
           event.workflow_execution_update_accepted_event_attributes&.protocol_instance_id == UPDATE_ID
         end
       end
+      # 3. Verify the Update is still pending before releasing it on the reset run.
       if blocked
         check_history(handle, completed: false, rejected: false, marker: marker)
         handle.signal(Workflow.release)
       end
       assert_equal(delta, handle.update_handle(UPDATE_ID).result)
     end
+    # 1. Send a fresh Update after the reapplied Update completes.
     if follow_up
       expected += 5
       assert_equal(expected, handle.execute_update(Workflow.add, 5, false, id: FOLLOW_UP_ID))

@@ -53,6 +53,9 @@ export async function workflow(): Promise<number> {
 export const feature = new Feature({
   workflow,
   checkResult: async (runner, first) => {
+    // 1. Reapplied and accepted (delta 2)
+    // 2. Reapplied and rejected (delta -2)
+    // 3. Reset before Update completion (delta 3)
     for (const delta of [2, -2, 3]) {
       const reject = delta < 0;
       const blocked = delta === 3;
@@ -62,15 +65,18 @@ export const feature = new Feature({
       const original = runner.client.workflow.getHandle<typeof workflow>(workflowId, originalId);
       const boundary = (await waitForEvent(original, (e) => !!e.workflowTaskCompletedEventAttributes)).eventId;
       assert.ok(boundary);
+      // 2. Enable Update A on the original run.
       if (reject) {
         await original.signal(enable);
         await waitUntil(() => original.query(enabledQuery), 'enable signal was not processed');
       }
+      // 3. Wait for acceptance without completing the Update.
       if (blocked) {
         await original.startUpdate(add, { args: [delta, true], updateId, waitForStage: WorkflowUpdateStage.ACCEPTED });
       } else {
         assert.equal(await original.executeUpdate(add, { args: [delta, false], updateId }), delta);
       }
+      // 2. Verify that the original run rejects Update B.
       if (reject) {
         await assert.rejects(
           () => original.executeUpdate(add, { args: [0, false], updateId: rejectedId }),
@@ -87,6 +93,7 @@ export const feature = new Feature({
         reason: 'verify Update reapplication',
         requestId: `reset-${workflowId}`,
         workflowTaskFinishEventId: boundary,
+        // 2. Exclude the enable signal so the reset run rejects Update A.
         resetReapplyExcludeTypes: reject
           ? [temporal.api.enums.v1.ResetReapplyExcludeType.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL]
           : [],
@@ -102,12 +109,14 @@ export const feature = new Feature({
           handle,
           (e) => e.workflowExecutionUpdateAcceptedEventAttributes?.protocolInstanceId === updateId,
         );
+        // 3. Verify the Update is still pending before releasing it on the reset run.
         if (blocked) {
           await checkHistory(handle, false, false, marker);
           await handle.signal(release);
         }
         assert.equal(await handle.getUpdateHandle<number>(updateId).result(), delta);
       }
+      // 1. Send a fresh Update after the reapplied Update completes.
       if (followUp) {
         expected += 5;
         assert.equal(await handle.executeUpdate(add, { args: [5, false], updateId: followUpId }), expected);

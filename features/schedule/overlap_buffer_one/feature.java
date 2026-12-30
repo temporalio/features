@@ -88,7 +88,8 @@ public interface feature extends Feature {
         handle.trigger();
         var first = waitFor(runner, handle, 1, 1, 1, 1).getRunningWorkflows(0);
 
-        // 4. Unblock the first workflow, verify the buffered action starts a new run, then unblock it.
+        // 4. Unblock the first workflow, verify the buffered action starts a new run, then unblock
+        // it.
         //    Verify two actions were taken, none are buffered, and one was skipped due to overlap.
         unblock(runner, first);
 

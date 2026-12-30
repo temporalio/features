@@ -77,13 +77,15 @@ public interface feature extends Feature {
         handle.trigger();
         waitFor(runner, handle, 1, 0);
 
-        // 3. Trigger again while the first action is running and verify the trigger is skipped due to overlap.
+        // 3. Trigger again while the first action is running and verify the trigger is skipped due
+        // to overlap.
         handle.trigger();
         ScheduleActionExecutionStartWorkflow execution =
             (ScheduleActionExecutionStartWorkflow)
                 waitFor(runner, handle, 1, 1).getRunningActions().get(0);
 
-        // 4. Unblock the workflow and verify one action was taken and one was skipped due to overlap.
+        // 4. Unblock the workflow and verify one action was taken and one was skipped due to
+        // overlap.
         var workflowHandle =
             runner.client.newUntypedWorkflowStub(
                 WorkflowExecution.newBuilder()

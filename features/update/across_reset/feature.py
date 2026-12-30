@@ -1,6 +1,7 @@
 import asyncio
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from temporalio import workflow
 from temporalio.api.common.v1 import WorkflowExecution
@@ -70,186 +71,207 @@ class Workflow:
 
 
 async def check_result(runner: Runner, first: WorkflowHandle) -> None:
-    # 1. Reapplied and accepted (delta 2)
-    # 2. Reapplied and rejected (delta -2)
-    # 3. Reset before Update completion (delta 3)
-    for delta in (2, -2, 3):
-        reject = delta < 0
-        blocked = delta == 3
-        started = (
-            first if delta == 2 else await runner.start_single_parameterless_workflow()
-        )
-        original_id = started.first_execution_run_id
-        assert original_id
-        original = runner.client.get_workflow_handle(started.id, run_id=original_id)
-        boundary = await wait_for_event(
-            original, lambda e: e.HasField("workflow_task_completed_event_attributes")
-        )
-        # 2. Enable Update A on the original run.
-        if reject:
-            await original.signal(Workflow.enable)
-            async with asyncio.timeout(30):
-                while not await original.query(Workflow.is_enabled):
-                    await asyncio.sleep(0.1)
-        # 3. Wait for acceptance without completing the Update.
-        if blocked:
-            await original.start_update(
-                Workflow.add,
-                args=[delta, True],
-                id=UPDATE_ID,
-                wait_for_stage=WorkflowUpdateStage.ACCEPTED,
-            )
-        else:
-            assert (
-                await original.execute_update(
-                    Workflow.add, args=[delta, False], id=UPDATE_ID
-                )
-                == delta
-            )
-        # 2. Verify that the original run rejects Update B.
-        if reject:
-            try:
-                await original.execute_update(
-                    Workflow.add, args=[0, False], id=REJECTED_ID
-                )
-            except WorkflowUpdateFailedError as err:
-                assert isinstance(err.cause, ApplicationError)
-                assert err.cause.type == "InvalidDelta"
-            else:
-                raise AssertionError("Expected the original Update to be rejected")
-        await check_history(original, completed=not blocked, rejected=False)
+    await reapplied_and_accepted(runner, first)
+    await reapplied_and_rejected(runner)
+    await reset_before_completion(runner)
 
-        reset = await runner.client.workflow_service.reset_workflow_execution(
-            ResetWorkflowExecutionRequest(
-                namespace=runner.namespace,
-                workflow_execution=WorkflowExecution(
-                    workflow_id=original.id, run_id=original_id
-                ),
-                reason="verify Update reapplication",
-                request_id=str(uuid.uuid4()),
-                workflow_task_finish_event_id=boundary,
-                # 2. Exclude the enable signal so the reset run rejects Update A.
-                reset_reapply_exclude_types=(
-                    [ResetReapplyExcludeType.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL]
-                    if reject
-                    else []
-                ),
-            )
+
+async def reapplied_and_accepted(runner: Runner, first: WorkflowHandle) -> None:
+    original, boundary = await start_run(runner, first)
+    assert (
+        await original.execute_update(Workflow.add, args=[2, False], id=UPDATE_ID) == 2
+    )
+
+    reset = await reset_run(runner, original, boundary)
+    await wait_for_acceptance(reset)
+    assert await reset.get_update_handle(UPDATE_ID).result() == 2
+    assert (
+        await reset.execute_update(Workflow.add, args=[5, False], id=FOLLOW_UP_ID) == 7
+    )
+    assert await finish_run(reset) == 7
+
+    updates = await read_updates(reset)
+    assert updates.keys() == {UPDATE_ID, FOLLOW_UP_ID}
+    reapplied, fresh = updates[UPDATE_ID], updates[FOLLOW_UP_ID]
+    assert boundary < reapplied.admitted < reapplied.accepted < reapplied.completed
+    assert fresh.admitted == 0
+    assert reapplied.completed < fresh.accepted < fresh.completed
+
+
+async def reapplied_and_rejected(runner: Runner) -> None:
+    original, boundary = await start_run(runner)
+    await original.signal(Workflow.enable)
+    async with asyncio.timeout(30):
+        while not await original.query(Workflow.is_enabled):
+            await asyncio.sleep(0.1)
+    assert (
+        await original.execute_update(Workflow.add, args=[-2, False], id=UPDATE_ID)
+        == -2
+    )
+    try:
+        await original.execute_update(Workflow.add, args=[0, False], id=REJECTED_ID)
+    except WorkflowUpdateFailedError as err:
+        assert isinstance(err.cause, ApplicationError)
+        assert err.cause.type == "InvalidDelta"
+    else:
+        raise AssertionError("Expected the original Update to be rejected")
+    updates = await read_updates(original)
+    assert updates.keys() == {UPDATE_ID}
+    update_a = updates[UPDATE_ID]
+    assert update_a.admitted == 0
+    assert boundary < update_a.accepted < update_a.completed
+
+    reset = await reset_run(
+        runner,
+        original,
+        boundary,
+        ResetReapplyExcludeType.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL,
+    )
+    assert await finish_run(reset) == 0
+    updates = await read_updates(reset)
+    assert updates.keys() == {UPDATE_ID}
+    reapplied = updates[UPDATE_ID]
+    assert reapplied.admitted > boundary
+    assert reapplied.accepted == reapplied.completed == 0
+
+
+async def reset_before_completion(runner: Runner) -> None:
+    original, boundary = await start_run(runner)
+    await original.start_update(
+        Workflow.add,
+        args=[3, True],
+        id=UPDATE_ID,
+        wait_for_stage=WorkflowUpdateStage.ACCEPTED,
+    )
+    updates = await read_updates(original)
+    assert updates.keys() == {UPDATE_ID}
+    in_flight = updates[UPDATE_ID]
+    assert in_flight.admitted == in_flight.completed == 0
+    assert in_flight.accepted > boundary
+
+    reset = await reset_run(runner, original, boundary)
+    await wait_for_acceptance(reset)
+    reapplied = (await read_updates(reset))[UPDATE_ID]
+    assert boundary < reapplied.admitted < reapplied.accepted
+    assert reapplied.completed == 0
+
+    await reset.signal(Workflow.release)
+    assert await reset.get_update_handle(UPDATE_ID).result() == 3
+    assert await finish_run(reset) == 3
+    updates = await read_updates(reset)
+    assert updates.keys() == {UPDATE_ID}
+    assert updates[UPDATE_ID].completed > reapplied.accepted
+
+
+async def start_run(
+    runner: Runner,
+    started: WorkflowHandle | None = None,
+) -> tuple[WorkflowHandle, int]:
+    if started is None:
+        started = await runner.start_single_parameterless_workflow()
+    run_id = started.first_execution_run_id
+    assert run_id
+    run = runner.client.get_workflow_handle(started.id, run_id=run_id)
+    event = await wait_for_event(
+        run, lambda e: e.HasField("workflow_task_completed_event_attributes")
+    )
+    return run, event.event_id
+
+
+async def reset_run(
+    runner: Runner,
+    original: WorkflowHandle,
+    boundary: int,
+    *excludes: ResetReapplyExcludeType.ValueType,
+) -> WorkflowHandle:
+    original_id = original.run_id
+    assert original_id
+    reset = await runner.client.workflow_service.reset_workflow_execution(
+        ResetWorkflowExecutionRequest(
+            namespace=runner.namespace,
+            workflow_execution=WorkflowExecution(
+                workflow_id=original.id, run_id=original_id
+            ),
+            reason="verify Update reapplication",
+            request_id=str(uuid.uuid4()),
+            workflow_task_finish_event_id=boundary,
+            reset_reapply_exclude_types=excludes,
         )
-        assert reset.run_id and reset.run_id != original_id
-        handle = runner.client.get_workflow_handle(started.id, run_id=reset.run_id)
-        marker = (boundary, original_id, reset.run_id)
-        follow_up = not reject and not blocked
-        expected = 0 if reject else delta
-        if not reject:
-            await wait_for_event(
-                handle,
-                lambda e: (
-                    e.workflow_execution_update_accepted_event_attributes.protocol_instance_id
-                    == UPDATE_ID
-                ),
-            )
-            # 3. Verify the Update is still pending before releasing it on the reset run.
-            if blocked:
-                await check_history(
-                    handle, completed=False, rejected=False, marker=marker
-                )
-                await handle.signal(Workflow.release)
-            assert await handle.get_update_handle(UPDATE_ID).result() == delta
-        # 1. Send a fresh Update after the reapplied Update completes.
-        if follow_up:
-            expected += 5
-            assert (
-                await handle.execute_update(
-                    Workflow.add, args=[5, False], id=FOLLOW_UP_ID
-                )
-                == expected
-            )
-        await handle.signal(Workflow.finish)
-        assert await handle.result(follow_runs=False) == expected
-        await check_history(
-            handle,
-            completed=not reject,
-            rejected=reject,
-            marker=marker,
-            follow_up=follow_up,
-        )
+    )
+    assert reset.run_id and reset.run_id != original_id
+    run = runner.client.get_workflow_handle(original.id, run_id=reset.run_id)
+    event = await wait_for_event(run, lambda e: e.event_id == boundary)
+    failure = event.workflow_task_failed_event_attributes
+    assert (
+        failure.cause
+        == WorkflowTaskFailedCause.WORKFLOW_TASK_FAILED_CAUSE_RESET_WORKFLOW
+    )
+    assert failure.base_run_id == original_id
+    assert failure.new_run_id == reset.run_id
+    return run
+
+
+async def finish_run(run: WorkflowHandle) -> int:
+    await run.signal(Workflow.finish)
+    return await run.result(follow_runs=False)
+
+
+async def wait_for_acceptance(run: WorkflowHandle) -> None:
+    await wait_for_event(
+        run,
+        lambda e: (
+            e.workflow_execution_update_accepted_event_attributes.protocol_instance_id
+            == UPDATE_ID
+        ),
+    )
 
 
 async def wait_for_event(
     handle: WorkflowHandle, predicate: Callable[[HistoryEvent], bool]
-) -> int:
+) -> HistoryEvent:
     async with asyncio.timeout(30):
         while True:
             async for event in handle.fetch_history_events():
                 if predicate(event):
-                    return event.event_id
+                    return event
             await asyncio.sleep(0.1)
 
 
-async def check_history(
-    handle: WorkflowHandle,
-    *,
-    completed: bool,
-    rejected: bool,
-    marker: tuple[int, str, str] | None = None,
-    follow_up: bool = False,
-) -> None:
-    reset = admitted = accepted = completion = 0
-    follow_up_accepted = follow_up_completed = 0
+@dataclass
+class UpdateEvents:
+    admitted: int = 0
+    accepted: int = 0
+    completed: int = 0
+
+
+async def read_updates(handle: WorkflowHandle) -> dict[str, UpdateEvents]:
+    updates: dict[str, UpdateEvents] = {}
+    accepted: dict[int, UpdateEvents] = {}
     async for event in handle.fetch_history_events():
-        event_id = event.event_id
-        if marker and event_id == marker[0]:
-            failure = event.workflow_task_failed_event_attributes
-            assert (
-                failure.cause
-                == WorkflowTaskFailedCause.WORKFLOW_TASK_FAILED_CAUSE_RESET_WORKFLOW
-            )
-            assert failure.base_run_id == marker[1]
-            assert failure.new_run_id == marker[2]
-            reset = event_id
         if event.HasField("workflow_execution_update_admitted_event_attributes"):
             admission = event.workflow_execution_update_admitted_event_attributes
-            assert admission.request.meta.update_id == UPDATE_ID
             assert (
                 admission.origin
                 == UpdateAdmittedEventOrigin.UPDATE_ADMITTED_EVENT_ORIGIN_REAPPLY
             )
-            assert admitted == 0
-            admitted = event_id
+            events = updates.setdefault(
+                admission.request.meta.update_id, UpdateEvents()
+            )
+            assert events.admitted == 0
+            events.admitted = event.event_id
         if event.HasField("workflow_execution_update_accepted_event_attributes"):
-            update_id = event.workflow_execution_update_accepted_event_attributes.protocol_instance_id
-            if update_id == FOLLOW_UP_ID:
-                assert follow_up and follow_up_accepted == 0
-                follow_up_accepted = event_id
-                continue
-            assert update_id == UPDATE_ID
-            assert accepted == 0
-            accepted = event_id
+            acceptance = event.workflow_execution_update_accepted_event_attributes
+            events = updates.setdefault(acceptance.protocol_instance_id, UpdateEvents())
+            assert events.accepted == 0
+            events.accepted = event.event_id
+            accepted[event.event_id] = events
         if event.HasField("workflow_execution_update_completed_event_attributes"):
-            accepted_id = event.workflow_execution_update_completed_event_attributes.accepted_event_id
-            if follow_up_accepted and accepted_id == follow_up_accepted:
-                assert follow_up_completed == 0
-                follow_up_completed = event_id
-                continue
-            assert accepted_id == accepted
-            assert completion == 0
-            completion = event_id
+            completion = event.workflow_execution_update_completed_event_attributes
+            events = accepted[completion.accepted_event_id]
+            assert events.completed == 0
+            events.completed = event.event_id
         assert not event.HasField("workflow_execution_update_rejected_event_attributes")
-    if marker:
-        assert reset == marker[0] and admitted > reset, (
-            "Expected reset marker and readmission"
-        )
-    else:
-        assert admitted == 0, "Unexpected admission on original run"
-    assert accepted == 0 if rejected else accepted > admitted, (
-        "Unexpected acceptance history"
-    )
-    assert completion > accepted if completed else completion == 0, (
-        "Unexpected completion history"
-    )
-    if follow_up:
-        assert completion < follow_up_accepted < follow_up_completed
+    return updates
 
 
 register_feature(workflows=[Workflow], check_result=check_result)

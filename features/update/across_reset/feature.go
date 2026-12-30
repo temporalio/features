@@ -76,7 +76,6 @@ func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error)
 	return resetBeforeCompletion(ctx, r), nil
 }
 
-// 1. Reapplied and accepted
 func reappliedAndAccepted(ctx context.Context, r *harness.Runner) {
 	original, resetPoint := startRun(ctx, r)
 	checkUpdateResult(ctx, r, startUpdate(ctx, r, original, updateID, client.WorkflowUpdateStageCompleted, 2, false), 2)
@@ -97,7 +96,6 @@ func reappliedAndAccepted(ctx context.Context, r *harness.Runner) {
 	r.Require.Greater(fresh.completed, fresh.accepted)
 }
 
-// 2. Reapplied and rejected
 func reappliedAndRejected(ctx context.Context, r *harness.Runner) {
 	original, resetPoint := startRun(ctx, r)
 	signal(ctx, r, original, "enable")
@@ -127,7 +125,6 @@ func reappliedAndRejected(ctx context.Context, r *harness.Runner) {
 	r.Require.Zero(reapplied.completed)
 }
 
-// 3. Reset before Update completion
 func resetBeforeCompletion(ctx context.Context, r *harness.Runner) client.WorkflowRun {
 	original, resetPoint := startRun(ctx, r)
 	startUpdate(ctx, r, original, updateID, client.WorkflowUpdateStageAccepted, 3, true)

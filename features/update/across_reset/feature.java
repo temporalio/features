@@ -9,7 +9,11 @@ import io.temporal.sdkfeatures.Feature;
 import io.temporal.sdkfeatures.Run;
 import io.temporal.sdkfeatures.Runner;
 import io.temporal.workflow.*;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
@@ -84,110 +88,187 @@ public interface feature extends Feature {
 
     @Override
     public Run execute(Runner runner) throws Exception {
-      Run resetRun = null;
-      // 1. Reapplied and accepted (delta 2)
-      // 2. Reapplied and rejected (delta -2)
-      // 3. Reset before Update completion (delta 3)
-      for (int delta : new int[] {2, -2, 3}) {
-        boolean reject = delta < 0;
-        boolean blocked = delta == 3;
-        Run original = runner.executeSingleParameterlessWorkflow();
-        String workflowId = original.execution.getWorkflowId();
-        String originalId = original.execution.getRunId();
-        WorkflowStub stub =
-            runner.client.newUntypedWorkflowStub(original.execution, Optional.empty());
-        long boundary =
-            waitForEvent(runner, original, HistoryEvent::hasWorkflowTaskCompletedEventAttributes);
-        // 2. Enable Update A on the original run.
-        if (reject) {
-          stub.signal("enable");
-          long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-          while (!stub.query("enabled", Boolean.class)) {
-            Assertions.assertTrue(System.nanoTime() < deadline, "Enable signal was not processed");
-            Thread.sleep(100);
-          }
-        }
-        // 3. Start the blocked Update and leave it incomplete.
-        var update = stub.startUpdate(updateOptions(UPDATE, blocked), delta, blocked);
-        if (!blocked) {
-          Assertions.assertEquals(delta, update.getResult(30, TimeUnit.SECONDS));
-        }
-        // 2. Verify that the original run rejects Update B.
-        if (reject) {
-          var error =
-              Assertions.assertThrows(
-                  WorkflowUpdateException.class,
-                  () -> stub.startUpdate(updateOptions(REJECTED, false), 0, false).getResult());
-          Assertions.assertEquals(
-              "InvalidDelta",
-              Assertions.assertInstanceOf(ApplicationFailure.class, error.getCause()).getType());
-        }
-        checkHistory(runner, original, null, 0, !blocked, false, false);
-
-        var request =
-            ResetWorkflowExecutionRequest.newBuilder()
-                .setNamespace(runner.config.namespace)
-                .setWorkflowExecution(original.execution)
-                .setReason("verify Update reapplication")
-                .setRequestId(UUID.randomUUID().toString())
-                .setWorkflowTaskFinishEventId(boundary);
-        // 2. Exclude the enable signal so the reset run rejects Update A.
-        if (reject) {
-          request.addResetReapplyExcludeTypes(
-              ResetReapplyExcludeType.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL);
-        }
-        var resetId =
-            runner.service.blockingStub().resetWorkflowExecution(request.build()).getRunId();
-        Assertions.assertFalse(resetId.isEmpty());
-        Assertions.assertNotEquals(originalId, resetId);
-        resetRun =
-            new Run(original.method, original.execution.toBuilder().setRunId(resetId).build());
-        var resetStub = runner.client.newUntypedWorkflowStub(resetRun.execution, Optional.empty());
-        boolean followUp = !reject && !blocked;
-        int expected = reject ? 0 : delta;
-        if (!reject) {
-          waitForEvent(
-              runner,
-              resetRun,
-              e ->
-                  UPDATE.equals(
-                      e.getWorkflowExecutionUpdateAcceptedEventAttributes()
-                          .getProtocolInstanceId()));
-          // 3. Verify the Update is still pending before releasing it on the reset run.
-          if (blocked) {
-            checkHistory(runner, resetRun, originalId, boundary, false, false, false);
-            resetStub.signal("release");
-          }
-          Assertions.assertEquals(
-              delta,
-              resetStub.getUpdateHandle(UPDATE, Integer.class).getResult(30, TimeUnit.SECONDS));
-        }
-        // 1. Send a fresh Update after the reapplied Update completes.
-        if (followUp) {
-          expected += 5;
-          Assertions.assertEquals(
-              expected,
-              resetStub
-                  .startUpdate(updateOptions(FOLLOW_UP, false), 5, false)
-                  .getResult(30, TimeUnit.SECONDS));
-        }
-        resetStub.signal("finish");
-        Assertions.assertEquals(expected, resetStub.getResult(30, TimeUnit.SECONDS, Integer.class));
-        checkHistory(runner, resetRun, originalId, boundary, !reject, reject, followUp);
-      }
-      return resetRun;
+      reappliedAndAccepted(runner);
+      reappliedAndRejected(runner);
+      return resetBeforeCompletion(runner);
     }
 
-    private static UpdateOptions<Integer> updateOptions(String id, boolean blocked) {
+    private static void reappliedAndAccepted(Runner runner) throws Exception {
+      var started = startRun(runner);
+      var original = bind(runner, started.run());
+      Assertions.assertEquals(2, updateResult(original, UPDATE, 2));
+
+      var reset = resetRun(runner, started);
+      var stub = bind(runner, reset);
+      waitForAcceptance(runner, reset);
+      Assertions.assertEquals(2, reappliedResult(stub));
+      Assertions.assertEquals(7, updateResult(stub, FOLLOW_UP, 5));
+      Assertions.assertEquals(7, finishRun(stub));
+
+      var updates = readUpdates(runner, reset);
+      Assertions.assertEquals(Set.of(UPDATE, FOLLOW_UP), updates.keySet());
+      var reapplied = updates.get(UPDATE);
+      var fresh = updates.get(FOLLOW_UP);
+      Assertions.assertTrue(started.boundary() < reapplied.admitted);
+      Assertions.assertTrue(reapplied.admitted < reapplied.accepted);
+      Assertions.assertTrue(reapplied.accepted < reapplied.completed);
+      Assertions.assertEquals(0, fresh.admitted);
+      Assertions.assertTrue(
+          reapplied.completed < fresh.accepted && fresh.accepted < fresh.completed);
+    }
+
+    private static void reappliedAndRejected(Runner runner) throws Exception {
+      var started = startRun(runner);
+      var original = bind(runner, started.run());
+      original.signal("enable");
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (!original.query("enabled", Boolean.class)) {
+        Assertions.assertTrue(System.nanoTime() < deadline, "Enable signal was not processed");
+        Thread.sleep(100);
+      }
+      Assertions.assertEquals(-2, updateResult(original, UPDATE, -2));
+      var error =
+          Assertions.assertThrows(
+              WorkflowUpdateException.class, () -> updateResult(original, REJECTED, 0));
+      Assertions.assertEquals(
+          "InvalidDelta",
+          Assertions.assertInstanceOf(ApplicationFailure.class, error.getCause()).getType());
+      var originalUpdates = readUpdates(runner, started.run());
+      Assertions.assertEquals(Set.of(UPDATE), originalUpdates.keySet());
+      var updateA = originalUpdates.get(UPDATE);
+      Assertions.assertEquals(0, updateA.admitted);
+      Assertions.assertTrue(
+          started.boundary() < updateA.accepted && updateA.accepted < updateA.completed);
+
+      var reset =
+          resetRun(runner, started, ResetReapplyExcludeType.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL);
+      Assertions.assertEquals(0, finishRun(bind(runner, reset)));
+      var updates = readUpdates(runner, reset);
+      Assertions.assertEquals(Set.of(UPDATE), updates.keySet());
+      var reapplied = updates.get(UPDATE);
+      Assertions.assertTrue(started.boundary() < reapplied.admitted);
+      Assertions.assertEquals(0, reapplied.accepted);
+      Assertions.assertEquals(0, reapplied.completed);
+    }
+
+    private static Run resetBeforeCompletion(Runner runner) throws Exception {
+      var started = startRun(runner);
+      var original = bind(runner, started.run());
+      original.startUpdate(updateOptions(UPDATE, WorkflowUpdateStage.ACCEPTED), 3, true);
+      var originalUpdates = readUpdates(runner, started.run());
+      Assertions.assertEquals(Set.of(UPDATE), originalUpdates.keySet());
+      var inFlight = originalUpdates.get(UPDATE);
+      Assertions.assertEquals(0, inFlight.admitted);
+      Assertions.assertTrue(started.boundary() < inFlight.accepted);
+      Assertions.assertEquals(0, inFlight.completed);
+
+      var reset = resetRun(runner, started);
+      var stub = bind(runner, reset);
+      waitForAcceptance(runner, reset);
+      var reapplied = readUpdates(runner, reset).get(UPDATE);
+      Assertions.assertNotNull(reapplied);
+      Assertions.assertTrue(
+          started.boundary() < reapplied.admitted && reapplied.admitted < reapplied.accepted);
+      Assertions.assertEquals(0, reapplied.completed);
+
+      stub.signal("release");
+      Assertions.assertEquals(3, reappliedResult(stub));
+      Assertions.assertEquals(3, finishRun(stub));
+      var updates = readUpdates(runner, reset);
+      Assertions.assertEquals(Set.of(UPDATE), updates.keySet());
+      Assertions.assertTrue(reapplied.accepted < updates.get(UPDATE).completed);
+      return reset;
+    }
+
+    private static class StartedRun {
+      private final Run run;
+      private final long boundary;
+
+      StartedRun(Run run, long boundary) {
+        this.run = run;
+        this.boundary = boundary;
+      }
+
+      Run run() {
+        return run;
+      }
+
+      long boundary() {
+        return boundary;
+      }
+    }
+
+    private static StartedRun startRun(Runner runner) throws Exception {
+      var run = runner.executeSingleParameterlessWorkflow();
+      var initial =
+          waitForEvent(runner, run, HistoryEvent::hasWorkflowTaskCompletedEventAttributes);
+      return new StartedRun(run, initial.getEventId());
+    }
+
+    private static Run resetRun(
+        Runner runner, StartedRun started, ResetReapplyExcludeType... excludes)
+        throws InterruptedException {
+      var original = started.run();
+      var request =
+          ResetWorkflowExecutionRequest.newBuilder()
+              .setNamespace(runner.config.namespace)
+              .setWorkflowExecution(original.execution)
+              .setReason("verify Update reapplication")
+              .setRequestId(UUID.randomUUID().toString())
+              .setWorkflowTaskFinishEventId(started.boundary())
+              .addAllResetReapplyExcludeTypes(List.of(excludes));
+      var resetId =
+          runner.service.blockingStub().resetWorkflowExecution(request.build()).getRunId();
+      Assertions.assertFalse(resetId.isEmpty());
+      Assertions.assertNotEquals(original.execution.getRunId(), resetId);
+      var reset =
+          new Run(original.method, original.execution.toBuilder().setRunId(resetId).build());
+      var marker = waitForEvent(runner, reset, e -> e.getEventId() == started.boundary());
+      var failure = marker.getWorkflowTaskFailedEventAttributes();
+      Assertions.assertEquals(
+          WorkflowTaskFailedCause.WORKFLOW_TASK_FAILED_CAUSE_RESET_WORKFLOW, failure.getCause());
+      Assertions.assertEquals(original.execution.getRunId(), failure.getBaseRunId());
+      Assertions.assertEquals(resetId, failure.getNewRunId());
+      return reset;
+    }
+
+    private static WorkflowStub bind(Runner runner, Run run) {
+      return runner.client.newUntypedWorkflowStub(run.execution, Optional.empty());
+    }
+
+    private static int finishRun(WorkflowStub stub) throws Exception {
+      stub.signal("finish");
+      return stub.getResult(30, TimeUnit.SECONDS, Integer.class);
+    }
+
+    private static int updateResult(WorkflowStub stub, String id, int delta) throws Exception {
+      return stub.startUpdate(updateOptions(id, WorkflowUpdateStage.COMPLETED), delta, false)
+          .getResult(30, TimeUnit.SECONDS);
+    }
+
+    private static int reappliedResult(WorkflowStub stub) throws Exception {
+      return stub.getUpdateHandle(UPDATE, Integer.class).getResult(30, TimeUnit.SECONDS);
+    }
+
+    private static void waitForAcceptance(Runner runner, Run run) throws InterruptedException {
+      waitForEvent(
+          runner,
+          run,
+          e ->
+              UPDATE.equals(
+                  e.getWorkflowExecutionUpdateAcceptedEventAttributes().getProtocolInstanceId()));
+    }
+
+    private static UpdateOptions<Integer> updateOptions(String id, WorkflowUpdateStage stage) {
       return UpdateOptions.newBuilder(Integer.class)
           .setUpdateName("add")
           .setUpdateId(id)
-          .setWaitForStage(blocked ? WorkflowUpdateStage.ACCEPTED : WorkflowUpdateStage.COMPLETED)
+          .setWaitForStage(stage)
           .build();
     }
 
-    private static long waitForEvent(Runner runner, Run run, Predicate<HistoryEvent> predicate)
-        throws InterruptedException {
+    private static HistoryEvent waitForEvent(
+        Runner runner, Run run, Predicate<HistoryEvent> predicate) throws InterruptedException {
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
       do {
         for (var event :
@@ -196,7 +277,7 @@ public interface feature extends Feature {
                 .fetchHistory(run.execution.getWorkflowId(), run.execution.getRunId())
                 .getEvents()) {
           if (predicate.test(event)) {
-            return event.getEventId();
+            return event;
           }
         }
         Thread.sleep(100);
@@ -204,88 +285,51 @@ public interface feature extends Feature {
       throw new AssertionError("Expected history event was not recorded");
     }
 
-    private static void checkHistory(
-        Runner runner,
-        Run run,
-        String originalId,
-        long boundary,
-        boolean completed,
-        boolean rejected,
-        boolean followUp) {
-      long reset = 0;
-      long admitted = 0;
-      long accepted = 0;
-      long completion = 0;
-      long followUpAccepted = 0;
-      long followUpCompleted = 0;
+    private static class UpdateEvents {
+      long admitted;
+      long accepted;
+      long completed;
+    }
+
+    private static Map<String, UpdateEvents> readUpdates(Runner runner, Run run) {
+      var updates = new HashMap<String, UpdateEvents>();
+      var accepted = new HashMap<Long, UpdateEvents>();
       for (var event :
           runner
               .client
               .fetchHistory(run.execution.getWorkflowId(), run.execution.getRunId())
               .getEvents()) {
         long id = event.getEventId();
-        if (id == boundary) {
-          var failure = event.getWorkflowTaskFailedEventAttributes();
+        if (event.hasWorkflowExecutionUpdateAdmittedEventAttributes()) {
+          var admission = event.getWorkflowExecutionUpdateAdmittedEventAttributes();
           Assertions.assertEquals(
-              WorkflowTaskFailedCause.WORKFLOW_TASK_FAILED_CAUSE_RESET_WORKFLOW,
-              failure.getCause());
-          Assertions.assertEquals(originalId, failure.getBaseRunId());
-          Assertions.assertEquals(run.execution.getRunId(), failure.getNewRunId());
-          reset = id;
+              UpdateAdmittedEventOrigin.UPDATE_ADMITTED_EVENT_ORIGIN_REAPPLY,
+              admission.getOrigin());
+          var events =
+              updates.computeIfAbsent(
+                  admission.getRequest().getMeta().getUpdateId(), key -> new UpdateEvents());
+          Assertions.assertEquals(0, events.admitted);
+          events.admitted = id;
         }
-        switch (event.getEventType()) {
-          case EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ADMITTED:
-            var admission = event.getWorkflowExecutionUpdateAdmittedEventAttributes();
-            Assertions.assertEquals(UPDATE, admission.getRequest().getMeta().getUpdateId());
-            Assertions.assertEquals(
-                UpdateAdmittedEventOrigin.UPDATE_ADMITTED_EVENT_ORIGIN_REAPPLY,
-                admission.getOrigin());
-            Assertions.assertEquals(0, admitted);
-            admitted = id;
-            break;
-          case EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED:
-            var updateId =
-                event.getWorkflowExecutionUpdateAcceptedEventAttributes().getProtocolInstanceId();
-            if (FOLLOW_UP.equals(updateId)) {
-              Assertions.assertTrue(followUp);
-              Assertions.assertEquals(0, followUpAccepted);
-              followUpAccepted = id;
-              break;
-            }
-            Assertions.assertEquals(UPDATE, updateId);
-            Assertions.assertEquals(0, accepted);
-            accepted = id;
-            break;
-          case EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED:
-            long acceptedId =
-                event.getWorkflowExecutionUpdateCompletedEventAttributes().getAcceptedEventId();
-            if (followUpAccepted != 0 && acceptedId == followUpAccepted) {
-              Assertions.assertEquals(0, followUpCompleted);
-              followUpCompleted = id;
-              break;
-            }
-            Assertions.assertEquals(accepted, acceptedId);
-            Assertions.assertEquals(0, completion);
-            completion = id;
-            break;
-          case EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_REJECTED:
-            Assertions.fail("Unexpected Update rejection event");
-            break;
-          default:
-            break;
+        if (event.hasWorkflowExecutionUpdateAcceptedEventAttributes()) {
+          var acceptance = event.getWorkflowExecutionUpdateAcceptedEventAttributes();
+          var events =
+              updates.computeIfAbsent(
+                  acceptance.getProtocolInstanceId(), key -> new UpdateEvents());
+          Assertions.assertEquals(0, events.accepted);
+          events.accepted = id;
+          accepted.put(id, events);
         }
+        if (event.hasWorkflowExecutionUpdateCompletedEventAttributes()) {
+          var completion = event.getWorkflowExecutionUpdateCompletedEventAttributes();
+          var events = accepted.get(completion.getAcceptedEventId());
+          Assertions.assertNotNull(events);
+          Assertions.assertEquals(0, events.completed);
+          events.completed = id;
+        }
+        Assertions.assertFalse(event.hasWorkflowExecutionUpdateRejectedEventAttributes());
       }
-      Assertions.assertEquals(boundary, reset);
-      Assertions.assertTrue(
-          boundary == 0 ? admitted == 0 : admitted > reset, "Unexpected admission history");
-      Assertions.assertTrue(
-          rejected ? accepted == 0 : accepted > admitted, "Unexpected acceptance history");
-      Assertions.assertTrue(
-          completed ? completion > accepted : completion == 0, "Unexpected completion history");
-      if (followUp) {
-        Assertions.assertTrue(
-            followUpAccepted > completion && followUpCompleted > followUpAccepted);
-      }
+      return updates;
     }
   }
 }

@@ -1,7 +1,12 @@
 import { strict as assert } from 'assert';
-import { WorkflowHandle, WorkflowUpdateFailedError, WorkflowUpdateStage } from '@temporalio/client';
-import { ApplicationFailure } from '@temporalio/common';
-import { Feature } from '@temporalio/harness';
+import {
+  WorkflowHandle,
+  WorkflowHandleWithFirstExecutionRunId,
+  WorkflowUpdateFailedError,
+  WorkflowUpdateStage,
+} from '@temporalio/client';
+import { ApplicationFailure, UntypedActivities } from '@temporalio/common';
+import { Feature, Runner } from '@temporalio/harness';
 import { temporal } from '@temporalio/proto';
 import * as wf from '@temporalio/workflow';
 
@@ -53,80 +58,138 @@ export async function workflow(): Promise<number> {
 export const feature = new Feature({
   workflow,
   checkResult: async (runner, first) => {
-    // 1. Reapplied and accepted (delta 2)
-    // 2. Reapplied and rejected (delta -2)
-    // 3. Reset before Update completion (delta 3)
-    for (const delta of [2, -2, 3]) {
-      const reject = delta < 0;
-      const blocked = delta === 3;
-      const started = delta === 2 ? first : await runner.executeSingleParameterlessWorkflow();
-      const workflowId = started.workflowId;
-      const originalId = started.firstExecutionRunId;
-      const original = runner.client.workflow.getHandle<typeof workflow>(workflowId, originalId);
-      const boundary = (await waitForEvent(original, (e) => !!e.workflowTaskCompletedEventAttributes)).eventId;
-      assert.ok(boundary);
-      // 2. Enable Update A on the original run.
-      if (reject) {
-        await original.signal(enable);
-        await waitUntil(() => original.query(enabledQuery), 'enable signal was not processed');
-      }
-      // 3. Wait for acceptance without completing the Update.
-      if (blocked) {
-        await original.startUpdate(add, { args: [delta, true], updateId, waitForStage: WorkflowUpdateStage.ACCEPTED });
-      } else {
-        assert.equal(await original.executeUpdate(add, { args: [delta, false], updateId }), delta);
-      }
-      // 2. Verify that the original run rejects Update B.
-      if (reject) {
-        await assert.rejects(
-          () => original.executeUpdate(add, { args: [0, false], updateId: rejectedId }),
-          (err: unknown) =>
-            err instanceof WorkflowUpdateFailedError &&
-            err.cause instanceof ApplicationFailure &&
-            err.cause.type === 'InvalidDelta',
-        );
-      }
-      await checkHistory(original, !blocked, false);
-      const reset = await runner.client.workflowService.resetWorkflowExecution({
-        namespace: runner.client.options.namespace,
-        workflowExecution: { workflowId, runId: originalId },
-        reason: 'verify Update reapplication',
-        requestId: `reset-${workflowId}`,
-        workflowTaskFinishEventId: boundary,
-        // 2. Exclude the enable signal so the reset run rejects Update A.
-        resetReapplyExcludeTypes: reject
-          ? [temporal.api.enums.v1.ResetReapplyExcludeType.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL]
-          : [],
-      });
-      assert.ok(reset.runId);
-      assert.notEqual(reset.runId, originalId);
-      const handle = runner.client.workflow.getHandle<typeof workflow>(workflowId, reset.runId, { followRuns: false });
-      const marker = { boundary: Number(boundary), originalId, resetId: reset.runId };
-      const followUp = !reject && !blocked;
-      let expected = reject ? 0 : delta;
-      if (!reject) {
-        await waitForEvent(
-          handle,
-          (e) => e.workflowExecutionUpdateAcceptedEventAttributes?.protocolInstanceId === updateId,
-        );
-        // 3. Verify the Update is still pending before releasing it on the reset run.
-        if (blocked) {
-          await checkHistory(handle, false, false, marker);
-          await handle.signal(release);
-        }
-        assert.equal(await handle.getUpdateHandle<number>(updateId).result(), delta);
-      }
-      // 1. Send a fresh Update after the reapplied Update completes.
-      if (followUp) {
-        expected += 5;
-        assert.equal(await handle.executeUpdate(add, { args: [5, false], updateId: followUpId }), expected);
-      }
-      await handle.signal(finish);
-      assert.equal(await handle.result(), expected);
-      await checkHistory(handle, !reject, reject, marker, followUp);
-    }
+    await reappliedAndAccepted(runner, first);
+    await reappliedAndRejected(runner);
+    await resetBeforeCompletion(runner);
   },
 });
+
+type ResetRunner = Runner<typeof workflow, UntypedActivities>;
+type StartedRun = { original: Handle; originalId: string; boundary: NonNullable<HistoryEvent['eventId']> };
+
+async function reappliedAndAccepted(runner: ResetRunner, first: WorkflowHandleWithFirstExecutionRunId): Promise<void> {
+  const started = await startRun(runner, first);
+  const { original, boundary } = started;
+  assert.equal(await original.executeUpdate(add, { args: [2, false], updateId }), 2);
+
+  const reset = await resetRun(runner, started);
+  await waitForAcceptance(reset);
+  assert.equal(await reset.getUpdateHandle<number>(updateId).result(), 2);
+  assert.equal(await reset.executeUpdate(add, { args: [5, false], updateId: followUpId }), 7);
+  assert.equal(await finishRun(reset), 7);
+
+  const updates = await readUpdates(reset);
+  assert.equal(updates.size, 2);
+  const reapplied = updates.get(updateId);
+  const fresh = updates.get(followUpId);
+  assert.ok(reapplied && fresh);
+  assert.ok(Number(boundary) < reapplied.admitted && reapplied.admitted < reapplied.accepted);
+  assert.ok(reapplied.accepted < reapplied.completed);
+  assert.equal(fresh.admitted, 0);
+  assert.ok(reapplied.completed < fresh.accepted && fresh.accepted < fresh.completed);
+}
+
+async function reappliedAndRejected(runner: ResetRunner): Promise<void> {
+  const started = await startRun(runner);
+  const { original, boundary } = started;
+  await original.signal(enable);
+  await waitUntil(() => original.query(enabledQuery), 'enable signal was not processed');
+  assert.equal(await original.executeUpdate(add, { args: [-2, false], updateId }), -2);
+  await assert.rejects(
+    () => original.executeUpdate(add, { args: [0, false], updateId: rejectedId }),
+    (err: unknown) =>
+      err instanceof WorkflowUpdateFailedError &&
+      err.cause instanceof ApplicationFailure &&
+      err.cause.type === 'InvalidDelta',
+  );
+  const originalUpdates = await readUpdates(original);
+  assert.equal(originalUpdates.size, 1);
+  const updateA = originalUpdates.get(updateId);
+  assert.ok(updateA);
+  assert.equal(updateA.admitted, 0);
+  assert.ok(Number(boundary) < updateA.accepted && updateA.accepted < updateA.completed);
+
+  const reset = await resetRun(
+    runner,
+    started,
+    temporal.api.enums.v1.ResetReapplyExcludeType.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL,
+  );
+  assert.equal(await finishRun(reset), 0);
+  const updates = await readUpdates(reset);
+  assert.equal(updates.size, 1);
+  const reapplied = updates.get(updateId);
+  assert.ok(reapplied && reapplied.admitted > Number(boundary));
+  assert.equal(reapplied.accepted, 0);
+  assert.equal(reapplied.completed, 0);
+}
+
+async function resetBeforeCompletion(runner: ResetRunner): Promise<void> {
+  const started = await startRun(runner);
+  const { original, boundary } = started;
+  await original.startUpdate(add, { args: [3, true], updateId, waitForStage: WorkflowUpdateStage.ACCEPTED });
+  const originalUpdates = await readUpdates(original);
+  assert.equal(originalUpdates.size, 1);
+  const inFlight = originalUpdates.get(updateId);
+  assert.ok(inFlight && inFlight.accepted > Number(boundary));
+  assert.equal(inFlight.admitted, 0);
+  assert.equal(inFlight.completed, 0);
+
+  const reset = await resetRun(runner, started);
+  await waitForAcceptance(reset);
+  const reapplied = (await readUpdates(reset)).get(updateId);
+  assert.ok(reapplied && Number(boundary) < reapplied.admitted && reapplied.admitted < reapplied.accepted);
+  assert.equal(reapplied.completed, 0);
+
+  await reset.signal(release);
+  assert.equal(await reset.getUpdateHandle<number>(updateId).result(), 3);
+  assert.equal(await finishRun(reset), 3);
+  const updates = await readUpdates(reset);
+  assert.equal(updates.size, 1);
+  const completed = updates.get(updateId);
+  assert.ok(completed && completed.completed > reapplied.accepted);
+}
+
+async function startRun(runner: ResetRunner, started?: WorkflowHandleWithFirstExecutionRunId): Promise<StartedRun> {
+  const { workflowId, firstExecutionRunId } = started ?? (await runner.executeSingleParameterlessWorkflow());
+  const original = runner.client.workflow.getHandle<typeof workflow>(workflowId, firstExecutionRunId);
+  const event = await waitForEvent(original, (e) => !!e.workflowTaskCompletedEventAttributes);
+  assert.ok(event.eventId);
+  return { original, originalId: firstExecutionRunId, boundary: event.eventId };
+}
+
+async function resetRun(
+  runner: ResetRunner,
+  { original, originalId, boundary }: StartedRun,
+  ...excludes: temporal.api.enums.v1.ResetReapplyExcludeType[]
+): Promise<Handle> {
+  const { workflowId } = original;
+  const reset = await runner.client.workflowService.resetWorkflowExecution({
+    namespace: runner.client.options.namespace,
+    workflowExecution: { workflowId, runId: originalId },
+    reason: 'verify Update reapplication',
+    requestId: `reset-${workflowId}`,
+    workflowTaskFinishEventId: boundary,
+    resetReapplyExcludeTypes: excludes,
+  });
+  assert.ok(reset.runId);
+  assert.notEqual(reset.runId, originalId);
+  const run = runner.client.workflow.getHandle<typeof workflow>(workflowId, reset.runId, { followRuns: false });
+  const event = await waitForEvent(run, (e) => Number(e.eventId) === Number(boundary));
+  const failure = event.workflowTaskFailedEventAttributes;
+  assert.equal(failure?.cause, temporal.api.enums.v1.WorkflowTaskFailedCause.WORKFLOW_TASK_FAILED_CAUSE_RESET_WORKFLOW);
+  assert.equal(failure?.baseRunId, originalId);
+  assert.equal(failure?.newRunId, reset.runId);
+  return run;
+}
+
+async function finishRun(run: Handle): Promise<number> {
+  await run.signal(finish);
+  return await run.result();
+}
+
+function waitForAcceptance(run: Handle): Promise<HistoryEvent> {
+  return waitForEvent(run, (e) => e.workflowExecutionUpdateAcceptedEventAttributes?.protocolInstanceId === updateId);
+}
 
 async function waitUntil<T>(predicate: () => Promise<T | undefined>, message: string): Promise<T> {
   const deadline = Date.now() + 30_000;
@@ -145,68 +208,47 @@ function waitForEvent(handle: Handle, predicate: (event: HistoryEvent) => boolea
   );
 }
 
-async function checkHistory(
-  handle: Handle,
-  completed: boolean,
-  rejected: boolean,
-  marker?: { boundary: number; originalId: string; resetId: string },
-  followUp = false,
-): Promise<void> {
-  let reset = 0;
-  let admitted = 0;
-  let accepted = 0;
-  let completion = 0;
-  let followUpAccepted = 0;
-  let followUpCompleted = 0;
+type UpdateEvents = { admitted: number; accepted: number; completed: number };
+
+async function readUpdates(handle: Handle): Promise<Map<string, UpdateEvents>> {
+  const updates = new Map<string, UpdateEvents>();
+  const accepted = new Map<number, UpdateEvents>();
+  function eventsFor(id: string): UpdateEvents {
+    const existing = updates.get(id);
+    if (existing) return existing;
+    const events = { admitted: 0, accepted: 0, completed: 0 };
+    updates.set(id, events);
+    return events;
+  }
   for (const event of (await handle.fetchHistory()).events ?? []) {
     const id = Number(event.eventId);
-    if (marker && id === marker.boundary) {
-      const a = event.workflowTaskFailedEventAttributes;
-      assert.equal(a?.cause, temporal.api.enums.v1.WorkflowTaskFailedCause.WORKFLOW_TASK_FAILED_CAUSE_RESET_WORKFLOW);
-      assert.equal(a?.baseRunId, marker.originalId);
-      assert.equal(a?.newRunId, marker.resetId);
-      reset = id;
-    }
     const admission = event.workflowExecutionUpdateAdmittedEventAttributes;
     if (admission) {
-      assert.equal(admission.request?.meta?.updateId, updateId);
       assert.equal(
         admission.origin,
         temporal.api.enums.v1.UpdateAdmittedEventOrigin.UPDATE_ADMITTED_EVENT_ORIGIN_REAPPLY,
       );
-      assert.equal(admitted, 0);
-      admitted = id;
+      assert.ok(admission.request?.meta?.updateId);
+      const events = eventsFor(admission.request.meta.updateId);
+      assert.equal(events.admitted, 0);
+      events.admitted = id;
     }
     const acceptance = event.workflowExecutionUpdateAcceptedEventAttributes;
     if (acceptance) {
-      if (acceptance.protocolInstanceId === followUpId) {
-        assert.ok(followUp);
-        assert.equal(followUpAccepted, 0);
-        followUpAccepted = id;
-        continue;
-      }
-      assert.equal(acceptance.protocolInstanceId, updateId);
-      assert.equal(accepted, 0);
-      accepted = id;
+      assert.ok(acceptance.protocolInstanceId);
+      const events = eventsFor(acceptance.protocolInstanceId);
+      assert.equal(events.accepted, 0);
+      events.accepted = id;
+      accepted.set(id, events);
     }
-    const outcome = event.workflowExecutionUpdateCompletedEventAttributes;
-    if (outcome) {
-      if (followUpAccepted && Number(outcome.acceptedEventId) === followUpAccepted) {
-        assert.equal(followUpCompleted, 0);
-        followUpCompleted = id;
-        continue;
-      }
-      assert.equal(Number(outcome.acceptedEventId), accepted);
-      assert.equal(completion, 0);
-      completion = id;
+    const completion = event.workflowExecutionUpdateCompletedEventAttributes;
+    if (completion) {
+      const events = accepted.get(Number(completion.acceptedEventId));
+      assert.ok(events);
+      assert.equal(events.completed, 0);
+      events.completed = id;
     }
     assert.ok(!event.workflowExecutionUpdateRejectedEventAttributes, 'unexpected Update rejection event');
   }
-  assert.equal(reset, marker?.boundary ?? 0);
-  assert.ok(marker ? admitted > reset : admitted === 0, 'unexpected admission history');
-  assert.ok(rejected ? accepted === 0 : accepted > admitted, 'unexpected acceptance history');
-  assert.ok(completed ? completion > accepted : completion === 0, 'unexpected completion history');
-  if (followUp) {
-    assert.ok(followUpAccepted > completion && followUpCompleted > followUpAccepted);
-  }
+  return updates;
 }

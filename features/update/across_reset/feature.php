@@ -11,11 +11,13 @@ use Ramsey\Uuid\Uuid;
 use Temporal\Api\Enums\V1\ResetReapplyExcludeType;
 use Temporal\Api\Enums\V1\UpdateAdmittedEventOrigin;
 use Temporal\Api\Enums\V1\WorkflowTaskFailedCause;
+use Temporal\Api\History\V1\HistoryEvent;
 use Temporal\Api\Workflowservice\V1\ResetWorkflowExecutionRequest;
 use Temporal\Client\Update\LifecycleStage;
 use Temporal\Client\Update\UpdateOptions;
 use Temporal\Client\WorkflowClientInterface;
 use Temporal\Client\WorkflowOptions;
+use Temporal\Client\WorkflowStubInterface;
 use Temporal\Exception\Client\WorkflowUpdateException;
 use Temporal\Exception\Failure\ApplicationFailure;
 use Temporal\Workflow;
@@ -88,100 +90,170 @@ class FeatureChecker
     #[Check]
     public function check(WorkflowClientInterface $client, State $state, Feature $feature): void
     {
-        // 1. Reapplied and accepted (delta 2)
-        // 2. Reapplied and rejected (delta -2)
-        // 3. Reset before Update completion (delta 3)
-        foreach ([[2, false, false], [-2, true, false], [3, false, true]] as [$delta, $reject, $blocked]) {
-            $stub = $client->newUntypedWorkflowStub('Workflow', WorkflowOptions::new()
-                ->withTaskQueue($feature->taskQueue)
-                ->withWorkflowId(Uuid::uuid4()->toString())
-                ->withWorkflowExecutionTimeout(60));
-            $original = $client->start($stub)->getExecution();
-            $boundary = $this->waitForEvent($client, $original, static fn($e): bool =>
-                $e->hasWorkflowTaskCompletedEventAttributes());
-
-            // 2. Enable Update A on the original run.
-            if ($reject) {
-                $stub->signal('enable');
-                $deadline = microtime(true) + 30;
-                while (!$stub->query('enabled')?->getValue(0)) {
-                    Assert::lessThan(microtime(true), $deadline, 'Enable signal was not processed');
-                    usleep(100_000);
-                }
-            }
-            // 3. Start the blocked Update and leave it incomplete.
-            $handle = $stub->startUpdate(
-                UpdateOptions::new('add', $blocked ? LifecycleStage::StageAccepted : LifecycleStage::StageCompleted)
-                    ->withUpdateId(self::UPDATE),
-                $delta,
-                $blocked,
-            );
-            if (!$blocked) {
-                Assert::same($handle->getResult(30), $delta);
-            }
-            // 2. Verify that the original run rejects Update B.
-            if ($reject) {
-                try {
-                    $stub->startUpdate(UpdateOptions::new('add', LifecycleStage::StageCompleted)
-                        ->withUpdateId(self::REJECTED), 0, false)->getResult(30);
-                    throw new \RuntimeException('Expected the original Update to be rejected');
-                } catch (WorkflowUpdateException $e) {
-                    $cause = $e->getPrevious();
-                    Assert::isInstanceOf($cause, ApplicationFailure::class);
-                    Assert::same($cause->getType(), 'InvalidDelta');
-                }
-            }
-            $this->checkHistory($client, $original, !$blocked, false);
-
-            $request = (new ResetWorkflowExecutionRequest())
-                ->setNamespace($state->namespace)
-                ->setWorkflowExecution($original->toProtoWorkflowExecution())
-                ->setReason('verify Update reapplication')
-                ->setRequestId(Uuid::uuid4()->toString())
-                ->setWorkflowTaskFinishEventId($boundary)
-                // 2. Exclude the enable signal so the reset run rejects Update A.
-                ->setResetReapplyExcludeTypes($reject ? [ResetReapplyExcludeType::RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL] : []);
-            $runId = $client->getServiceClient()->ResetWorkflowExecution($request)->getRunId();
-            Assert::notEmpty($runId);
-            Assert::notSame($runId, $original->getRunID());
-            $resetStub = $client->newUntypedRunningWorkflowStub($original->getID(), $runId);
-            $reset = $resetStub->getExecution();
-            $followUp = !$reject && !$blocked;
-            $expected = $reject ? 0 : $delta;
-
-            if (!$reject) {
-                $this->waitForEvent($client, $reset, static fn($e): bool =>
-                    $e->getWorkflowExecutionUpdateAcceptedEventAttributes()?->getProtocolInstanceId() === self::UPDATE);
-                // 3. Verify the Update is still pending before releasing it on the reset run.
-                if ($blocked) {
-                    $this->checkHistory($client, $reset, false, false, $boundary, $original->getRunID());
-                    $resetStub->signal('release');
-                }
-                Assert::same($resetStub->getUpdateHandle(self::UPDATE)->getResult(30), $delta);
-            }
-            // 1. Send a fresh Update after the reapplied Update completes.
-            if ($followUp) {
-                $expected += 5;
-                $update = $resetStub->startUpdate(
-                    UpdateOptions::new('add', LifecycleStage::StageCompleted)->withUpdateId(self::FOLLOW_UP),
-                    5,
-                    false,
-                );
-                Assert::same($update->getResult(30), $expected);
-            }
-            $resetStub->signal('finish');
-            Assert::same($resetStub->getResult(null, 30), $expected);
-            $this->checkHistory($client, $reset, !$reject, $reject, $boundary, $original->getRunID(), $followUp);
-        }
+        $this->reappliedAndAccepted($client, $state, $feature);
+        $this->reappliedAndRejected($client, $state, $feature);
+        $this->resetBeforeCompletion($client, $state, $feature);
     }
 
-    private function waitForEvent(WorkflowClientInterface $client, WorkflowExecution $execution, callable $predicate): int
+    private function reappliedAndAccepted(WorkflowClientInterface $client, State $state, Feature $feature): void
+    {
+        [$original, $boundary] = $this->startRun($client, $feature);
+        Assert::same($this->updateResult($original, self::UPDATE, 2), 2);
+
+        $reset = $this->resetRun($client, $state, $original, $boundary);
+        $this->waitForAcceptance($client, $reset);
+        Assert::same($reset->getUpdateHandle(self::UPDATE)->getResult(30), 2);
+        Assert::same($this->updateResult($reset, self::FOLLOW_UP, 5), 7);
+        Assert::same($this->finishRun($reset), 7);
+
+        $updates = $this->readUpdates($client, $reset);
+        Assert::count($updates, 2);
+        $reapplied = $updates[self::UPDATE];
+        $fresh = $updates[self::FOLLOW_UP];
+        Assert::greaterThan($reapplied['admitted'], $boundary);
+        Assert::greaterThan($reapplied['accepted'], $reapplied['admitted']);
+        Assert::greaterThan($reapplied['completed'], $reapplied['accepted']);
+        Assert::same($fresh['admitted'], 0);
+        Assert::greaterThan($fresh['accepted'], $reapplied['completed']);
+        Assert::greaterThan($fresh['completed'], $fresh['accepted']);
+    }
+
+    private function reappliedAndRejected(WorkflowClientInterface $client, State $state, Feature $feature): void
+    {
+        [$original, $boundary] = $this->startRun($client, $feature);
+        $original->signal('enable');
+        $deadline = microtime(true) + 30;
+        while (!$original->query('enabled')?->getValue(0)) {
+            Assert::lessThan(microtime(true), $deadline, 'Enable signal was not processed');
+            usleep(100_000);
+        }
+        Assert::same($this->updateResult($original, self::UPDATE, -2), -2);
+        try {
+            $this->updateResult($original, self::REJECTED, 0);
+            throw new \RuntimeException('Expected the original Update to be rejected');
+        } catch (WorkflowUpdateException $e) {
+            $cause = $e->getPrevious();
+            Assert::isInstanceOf($cause, ApplicationFailure::class);
+            Assert::same($cause->getType(), 'InvalidDelta');
+        }
+        $updates = $this->readUpdates($client, $original);
+        Assert::same(array_keys($updates), [self::UPDATE]);
+        $updateA = $updates[self::UPDATE];
+        Assert::same($updateA['admitted'], 0);
+        Assert::greaterThan($updateA['accepted'], $boundary);
+        Assert::greaterThan($updateA['completed'], $updateA['accepted']);
+
+        $reset = $this->resetRun(
+            $client,
+            $state,
+            $original,
+            $boundary,
+            ResetReapplyExcludeType::RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL,
+        );
+        Assert::same($this->finishRun($reset), 0);
+        $updates = $this->readUpdates($client, $reset);
+        Assert::same(array_keys($updates), [self::UPDATE]);
+        $reapplied = $updates[self::UPDATE];
+        Assert::greaterThan($reapplied['admitted'], $boundary);
+        Assert::same($reapplied['accepted'], 0);
+        Assert::same($reapplied['completed'], 0);
+    }
+
+    private function resetBeforeCompletion(WorkflowClientInterface $client, State $state, Feature $feature): void
+    {
+        [$original, $boundary] = $this->startRun($client, $feature);
+        $original->startUpdate(
+            UpdateOptions::new('add', LifecycleStage::StageAccepted)->withUpdateId(self::UPDATE),
+            3,
+            true,
+        );
+        $updates = $this->readUpdates($client, $original);
+        Assert::same(array_keys($updates), [self::UPDATE]);
+        $inFlight = $updates[self::UPDATE];
+        Assert::same($inFlight['admitted'], 0);
+        Assert::greaterThan($inFlight['accepted'], $boundary);
+        Assert::same($inFlight['completed'], 0);
+
+        $reset = $this->resetRun($client, $state, $original, $boundary);
+        $this->waitForAcceptance($client, $reset);
+        $reapplied = $this->readUpdates($client, $reset)[self::UPDATE];
+        Assert::greaterThan($reapplied['admitted'], $boundary);
+        Assert::greaterThan($reapplied['accepted'], $reapplied['admitted']);
+        Assert::same($reapplied['completed'], 0);
+
+        $reset->signal('release');
+        Assert::same($reset->getUpdateHandle(self::UPDATE)->getResult(30), 3);
+        Assert::same($this->finishRun($reset), 3);
+        $updates = $this->readUpdates($client, $reset);
+        Assert::same(array_keys($updates), [self::UPDATE]);
+        Assert::greaterThan($updates[self::UPDATE]['completed'], $reapplied['accepted']);
+    }
+
+    private function startRun(WorkflowClientInterface $client, Feature $feature): array
+    {
+        $stub = $client->newUntypedWorkflowStub('Workflow', WorkflowOptions::new()
+            ->withTaskQueue($feature->taskQueue)
+            ->withWorkflowId(Uuid::uuid4()->toString())
+            ->withWorkflowExecutionTimeout(60));
+        $original = $client->start($stub)->getExecution();
+        $initial = $this->waitForEvent($client, $original, static fn($e): bool =>
+            $e->hasWorkflowTaskCompletedEventAttributes());
+        return [$stub, (int) $initial->getEventId()];
+    }
+
+    private function resetRun(
+        WorkflowClientInterface $client,
+        State $state,
+        WorkflowStubInterface $stub,
+        int $boundary,
+        int ...$excludes,
+    ): WorkflowStubInterface {
+        $original = $stub->getExecution();
+        $request = (new ResetWorkflowExecutionRequest())
+            ->setNamespace($state->namespace)
+            ->setWorkflowExecution($original->toProtoWorkflowExecution())
+            ->setReason('verify Update reapplication')
+            ->setRequestId(Uuid::uuid4()->toString())
+            ->setWorkflowTaskFinishEventId($boundary)
+            ->setResetReapplyExcludeTypes($excludes);
+        $runId = $client->getServiceClient()->ResetWorkflowExecution($request)->getRunId();
+        Assert::notEmpty($runId);
+        Assert::notSame($runId, $original->getRunID());
+        $reset = $client->newUntypedRunningWorkflowStub($original->getID(), $runId);
+        $marker = $this->waitForEvent($client, $reset->getExecution(), static fn($e): bool =>
+            (int) $e->getEventId() === $boundary);
+        $failure = $marker->getWorkflowTaskFailedEventAttributes();
+        Assert::same($failure?->getCause(), WorkflowTaskFailedCause::WORKFLOW_TASK_FAILED_CAUSE_RESET_WORKFLOW);
+        Assert::same($failure->getBaseRunId(), $original->getRunID());
+        Assert::same($failure->getNewRunId(), $runId);
+        return $reset;
+    }
+
+    private function waitForAcceptance(WorkflowClientInterface $client, WorkflowStubInterface $run): void
+    {
+        $this->waitForEvent($client, $run->getExecution(), static fn($e): bool =>
+            $e->getWorkflowExecutionUpdateAcceptedEventAttributes()?->getProtocolInstanceId() === self::UPDATE);
+    }
+
+    private function finishRun(WorkflowStubInterface $run): int
+    {
+        $run->signal('finish');
+        return $run->getResult(null, 30);
+    }
+
+    private function updateResult(WorkflowStubInterface $run, string $id, int $delta): int
+    {
+        return $run->startUpdate(UpdateOptions::new('add', LifecycleStage::StageCompleted)
+            ->withUpdateId($id), $delta, false)->getResult(30);
+    }
+
+    private function waitForEvent(WorkflowClientInterface $client, WorkflowExecution $execution, callable $predicate): HistoryEvent
     {
         $deadline = microtime(true) + 30;
         do {
             foreach ($client->getWorkflowHistory($execution) as $event) {
                 if ($predicate($event)) {
-                    return (int) $event->getEventId();
+                    return $event;
                 }
             }
             usleep(100_000);
@@ -189,62 +261,34 @@ class FeatureChecker
         throw new \RuntimeException('Expected history event was not recorded');
     }
 
-    private function checkHistory(
-        WorkflowClientInterface $client,
-        WorkflowExecution $execution,
-        bool $completed,
-        bool $rejected,
-        int $boundary = 0,
-        ?string $originalRunId = null,
-        bool $followUp = false,
-    ): void {
-        $reset = $admitted = $accepted = $completion = 0;
-        $followUpAccepted = $followUpCompleted = 0;
-        foreach ($client->getWorkflowHistory($execution) as $event) {
+    private function readUpdates(WorkflowClientInterface $client, WorkflowStubInterface $run): array
+    {
+        $updates = [];
+        $accepted = [];
+        $empty = ['admitted' => 0, 'accepted' => 0, 'completed' => 0];
+        foreach ($client->getWorkflowHistory($run->getExecution()) as $event) {
             $id = (int) $event->getEventId();
-            if ($id === $boundary) {
-                $failure = $event->getWorkflowTaskFailedEventAttributes();
-                Assert::same($failure?->getCause(), WorkflowTaskFailedCause::WORKFLOW_TASK_FAILED_CAUSE_RESET_WORKFLOW);
-                Assert::same($failure->getBaseRunId(), $originalRunId);
-                Assert::same($failure->getNewRunId(), $execution->getRunID());
-                $reset = $id;
+            if ($admission = $event->getWorkflowExecutionUpdateAdmittedEventAttributes()) {
+                Assert::same($admission->getOrigin(), UpdateAdmittedEventOrigin::UPDATE_ADMITTED_EVENT_ORIGIN_REAPPLY);
+                $key = $admission->getRequest()->getMeta()->getUpdateId();
+                $updates[$key] ??= $empty;
+                Assert::same($updates[$key]['admitted'], 0);
+                $updates[$key]['admitted'] = $id;
             }
-            if ($a = $event->getWorkflowExecutionUpdateAdmittedEventAttributes()) {
-                Assert::same($a->getRequest()?->getMeta()?->getUpdateId(), self::UPDATE);
-                Assert::same($a->getOrigin(), UpdateAdmittedEventOrigin::UPDATE_ADMITTED_EVENT_ORIGIN_REAPPLY);
-                Assert::same($admitted, 0);
-                $admitted = $id;
+            if ($acceptance = $event->getWorkflowExecutionUpdateAcceptedEventAttributes()) {
+                $key = $acceptance->getProtocolInstanceId();
+                $updates[$key] ??= $empty;
+                Assert::same($updates[$key]['accepted'], 0);
+                $updates[$key]['accepted'] = $id;
+                $accepted[$id] = $key;
             }
-            if ($a = $event->getWorkflowExecutionUpdateAcceptedEventAttributes()) {
-                if ($a->getProtocolInstanceId() === self::FOLLOW_UP) {
-                    Assert::true($followUp);
-                    Assert::same($followUpAccepted, 0);
-                    $followUpAccepted = $id;
-                    continue;
-                }
-                Assert::same($a->getProtocolInstanceId(), self::UPDATE);
-                Assert::same($accepted, 0);
-                $accepted = $id;
-            }
-            if ($a = $event->getWorkflowExecutionUpdateCompletedEventAttributes()) {
-                if ($followUpAccepted !== 0 && (int) $a->getAcceptedEventId() === $followUpAccepted) {
-                    Assert::same($followUpCompleted, 0);
-                    $followUpCompleted = $id;
-                    continue;
-                }
-                Assert::same((int) $a->getAcceptedEventId(), $accepted);
-                Assert::same($completion, 0);
-                $completion = $id;
+            if ($outcome = $event->getWorkflowExecutionUpdateCompletedEventAttributes()) {
+                $key = $accepted[(int) $outcome->getAcceptedEventId()];
+                Assert::same($updates[$key]['completed'], 0);
+                $updates[$key]['completed'] = $id;
             }
             Assert::false($event->hasWorkflowExecutionUpdateRejectedEventAttributes());
         }
-        Assert::same($reset, $boundary);
-        $boundary === 0 ? Assert::same($admitted, 0) : Assert::greaterThan($admitted, $reset);
-        $rejected ? Assert::same($accepted, 0) : Assert::greaterThan($accepted, $admitted);
-        $completed ? Assert::greaterThan($completion, $accepted) : Assert::same($completion, 0);
-        if ($followUp) {
-            Assert::greaterThan($followUpAccepted, $completion);
-            Assert::greaterThan($followUpCompleted, $followUpAccepted);
-        }
+        return $updates;
     }
 }

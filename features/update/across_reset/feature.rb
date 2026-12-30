@@ -57,78 +57,124 @@ class UpdateAcrossResetChecks
   Workflow = UpdateAcrossResetWorkflow
 
   def self.run(client, task_queue)
-    # 1. Reapplied and accepted (delta 2)
-    # 2. Reapplied and rejected (delta -2)
-    # 3. Reset before Update completion (delta 3)
-    [2, -2, 3].map { |delta| run_scenario(client, task_queue, delta) }.last
+    reapplied_and_accepted(client, task_queue)
+    reapplied_and_rejected(client, task_queue)
+    reset_before_completion(client, task_queue)
   end
 
-  def self.run_scenario(client, task_queue, delta)
-    reject = delta.negative?
-    blocked = delta == 3
+  def self.reapplied_and_accepted(client, task_queue)
+    original, boundary = start_run(client, task_queue)
+    assert_equal(2, original.execute_update(Workflow.add, 2, false, id: UPDATE_ID))
+
+    reset = reset_run(client, original, boundary)
+    wait_for_acceptance(reset)
+    assert_equal(2, reset.update_handle(UPDATE_ID).result)
+    assert_equal(7, reset.execute_update(Workflow.add, 5, false, id: FOLLOW_UP_ID))
+    assert_equal(7, finish_run(reset))
+
+    updates = read_updates(reset)
+    assert_equal([UPDATE_ID, FOLLOW_UP_ID].sort, updates.keys.sort)
+    reapplied = updates.fetch(UPDATE_ID)
+    fresh = updates.fetch(FOLLOW_UP_ID)
+    assert_equal(true, boundary < reapplied.admitted && reapplied.admitted < reapplied.accepted)
+    assert_equal(true, reapplied.accepted < reapplied.completed && reapplied.completed < fresh.accepted)
+    assert_equal(0, fresh.admitted)
+    assert_equal(true, fresh.accepted < fresh.completed)
+  end
+
+  def self.reapplied_and_rejected(client, task_queue)
+    original, boundary = start_run(client, task_queue)
+    original.signal(Workflow.enable)
+    wait_until('enable signal was not processed') { original.query(Workflow.enabled) }
+    assert_equal(-2, original.execute_update(Workflow.add, -2, false, id: UPDATE_ID))
+    check_original_rejection(original)
+    updates = read_updates(original)
+    assert_equal([UPDATE_ID], updates.keys)
+    update_a = updates.fetch(UPDATE_ID)
+    assert_equal(0, update_a.admitted)
+    assert_equal(true, boundary < update_a.accepted && update_a.accepted < update_a.completed)
+
+    reset = reset_run(client, original, boundary, :RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL)
+    assert_equal(0, finish_run(reset))
+    updates = read_updates(reset)
+    assert_equal([UPDATE_ID], updates.keys)
+    reapplied = updates.fetch(UPDATE_ID)
+    assert_equal(true, reapplied.admitted > boundary)
+    assert_equal(0, reapplied.accepted)
+    assert_equal(0, reapplied.completed)
+  end
+
+  def self.reset_before_completion(client, task_queue)
+    original, boundary = start_run(client, task_queue)
+    original.start_update(Workflow.add, 3, true,
+                          wait_for_stage: Temporalio::Client::WorkflowUpdateWaitStage::ACCEPTED, id: UPDATE_ID)
+    updates = read_updates(original)
+    assert_equal([UPDATE_ID], updates.keys)
+    in_flight = updates.fetch(UPDATE_ID)
+    assert_equal(0, in_flight.admitted)
+    assert_equal(true, in_flight.accepted > boundary)
+    assert_equal(0, in_flight.completed)
+
+    reset = reset_run(client, original, boundary)
+    wait_for_acceptance(reset)
+    reapplied = read_updates(reset).fetch(UPDATE_ID)
+    assert_equal(true, boundary < reapplied.admitted && reapplied.admitted < reapplied.accepted)
+    assert_equal(0, reapplied.completed)
+
+    reset.signal(Workflow.release)
+    assert_equal(3, reset.update_handle(UPDATE_ID).result)
+    assert_equal(3, finish_run(reset))
+    updates = read_updates(reset)
+    assert_equal([UPDATE_ID], updates.keys)
+    assert_equal(true, updates.fetch(UPDATE_ID).completed > reapplied.accepted)
+    reset
+  end
+
+  def self.start_run(client, task_queue)
     started = client.start_workflow(Workflow, id: SecureRandom.uuid, task_queue: task_queue, execution_timeout: 60)
-    original_id = started.first_execution_run_id
-    original = client.workflow_handle(started.id, run_id: original_id)
+    original = client.workflow_handle(started.id, run_id: started.first_execution_run_id)
     boundary = wait_until('initial task did not complete') do
       original.fetch_history_events.find(&:workflow_task_completed_event_attributes)
     end.event_id
+    [original, boundary]
+  end
 
-    # 2. Enable Update A on the original run.
-    if reject
-      original.signal(Workflow.enable)
-      wait_until('enable signal was not processed') { original.query(Workflow.enabled) }
-    end
-    # 3. Wait for acceptance without completing the Update.
-    if blocked
-      original.start_update(Workflow.add, delta, true,
-                            wait_for_stage: Temporalio::Client::WorkflowUpdateWaitStage::ACCEPTED, id: UPDATE_ID)
-    else
-      assert_equal(delta, original.execute_update(Workflow.add, delta, false, id: UPDATE_ID))
-    end
-    # 2. Verify that the original run rejects Update B.
-    check_original_rejection(original) if reject
-    check_history(original, completed: !blocked, rejected: false)
-
+  def self.reset_run(client, original, boundary, *excludes)
     request = Temporalio::Api::WorkflowService::V1::ResetWorkflowExecutionRequest.new(
       namespace: client.namespace,
       workflow_execution: Temporalio::Api::Common::V1::WorkflowExecution.new(
-        workflow_id: original.id, run_id: original_id
+        workflow_id: original.id, run_id: original.run_id
       ),
       reason: 'verify Update reapplication',
       request_id: SecureRandom.uuid,
       workflow_task_finish_event_id: boundary,
-      # 2. Exclude the enable signal so the reset run rejects Update A.
-      reset_reapply_exclude_types: reject ? [:RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL] : []
+      reset_reapply_exclude_types: excludes
     )
     reset_id = client.workflow_service.reset_workflow_execution(request).run_id
-    raise 'Expected a new run ID from reset' if reset_id.empty? || reset_id == original_id
+    raise 'Expected a new run ID from reset' if reset_id.empty? || reset_id == original.run_id
 
-    handle = client.workflow_handle(original.id, run_id: reset_id)
-    marker = [boundary, original_id, reset_id]
-    follow_up = !reject && !blocked
-    expected = reject ? 0 : delta
-    unless reject
-      wait_until('reapplied Update was not accepted') do
-        handle.fetch_history_events.find do |event|
-          event.workflow_execution_update_accepted_event_attributes&.protocol_instance_id == UPDATE_ID
-        end
-      end
-      # 3. Verify the Update is still pending before releasing it on the reset run.
-      if blocked
-        check_history(handle, completed: false, rejected: false, marker: marker)
-        handle.signal(Workflow.release)
-      end
-      assert_equal(delta, handle.update_handle(UPDATE_ID).result)
+    reset = client.workflow_handle(original.id, run_id: reset_id)
+    event = wait_until('reset marker was not recorded') do
+      reset.fetch_history_events.find { |evt| evt.event_id == boundary }
     end
-    # 1. Send a fresh Update after the reapplied Update completes.
-    if follow_up
-      expected += 5
-      assert_equal(expected, handle.execute_update(Workflow.add, 5, false, id: FOLLOW_UP_ID))
+    failure = event.workflow_task_failed_event_attributes
+    assert_equal(:WORKFLOW_TASK_FAILED_CAUSE_RESET_WORKFLOW, failure&.cause)
+    assert_equal(original.run_id, failure.base_run_id)
+    assert_equal(reset_id, failure.new_run_id)
+    reset
+  end
+
+  def self.wait_for_acceptance(handle)
+    wait_until('reapplied Update was not accepted') do
+      handle.fetch_history_events.find do |evt|
+        evt.workflow_execution_update_accepted_event_attributes&.protocol_instance_id == UPDATE_ID
+      end
     end
+  end
+
+  def self.finish_run(handle)
     handle.signal(Workflow.finish)
-    assert_equal(expected, handle.result(follow_runs: false))
-    check_history(handle, completed: !reject, rejected: reject, marker: marker, follow_up: follow_up)
-    handle
+    handle.result(follow_runs: false)
   end
 
   def self.check_original_rejection(handle)
@@ -138,54 +184,32 @@ class UpdateAcrossResetChecks
     assert_equal('InvalidDelta', e.cause.type)
   end
 
-  def self.check_history(handle, completed:, rejected:, marker: nil, follow_up: false)
-    reset = admitted = accepted = completion = 0
-    follow_up_accepted = follow_up_completed = 0
+  UpdateEvents = Struct.new(:admitted, :accepted, :completed)
+
+  def self.read_updates(handle)
+    updates = Hash.new { |hash, id| hash[id] = UpdateEvents.new(0, 0, 0) }
+    accepted = {}
     handle.fetch_history_events.each do |evt|
-      if marker && evt.event_id == marker[0]
-        failure = evt.workflow_task_failed_event_attributes
-        assert_equal(:WORKFLOW_TASK_FAILED_CAUSE_RESET_WORKFLOW, failure&.cause)
-        assert_equal(marker[1], failure.base_run_id)
-        assert_equal(marker[2], failure.new_run_id)
-        reset = evt.event_id
-      end
       if (admission = evt.workflow_execution_update_admitted_event_attributes)
-        assert_equal(UPDATE_ID, admission.request.meta.update_id)
         assert_equal(:UPDATE_ADMITTED_EVENT_ORIGIN_REAPPLY, admission.origin)
-        assert_equal(0, admitted)
-        admitted = evt.event_id
+        events = updates[admission.request.meta.update_id]
+        assert_equal(0, events.admitted)
+        events.admitted = evt.event_id
       end
       if (acceptance = evt.workflow_execution_update_accepted_event_attributes)
-        if acceptance.protocol_instance_id == FOLLOW_UP_ID
-          assert_equal(true, follow_up)
-          assert_equal(0, follow_up_accepted)
-          follow_up_accepted = evt.event_id
-          next
-        end
-        assert_equal(UPDATE_ID, acceptance.protocol_instance_id)
-        assert_equal(0, accepted)
-        accepted = evt.event_id
+        events = updates[acceptance.protocol_instance_id]
+        assert_equal(0, events.accepted)
+        events.accepted = evt.event_id
+        accepted[evt.event_id] = events
       end
       if (outcome = evt.workflow_execution_update_completed_event_attributes)
-        if follow_up_accepted.positive? && outcome.accepted_event_id == follow_up_accepted
-          assert_equal(0, follow_up_completed)
-          follow_up_completed = evt.event_id
-          next
-        end
-        assert_equal(accepted, outcome.accepted_event_id)
-        assert_equal(0, completion)
-        completion = evt.event_id
+        events = accepted.fetch(outcome.accepted_event_id)
+        assert_equal(0, events.completed)
+        events.completed = evt.event_id
       end
       raise 'Unexpected Update rejection event' if evt.workflow_execution_update_rejected_event_attributes
     end
-    assert_equal(marker&.first || 0, reset)
-    raise 'Unexpected admission history' unless marker ? admitted > reset : admitted.zero?
-    raise 'Unexpected acceptance history' unless rejected ? accepted.zero? : accepted > admitted
-    raise 'Unexpected completion history' unless completed ? completion > accepted : completion.zero?
-    return unless follow_up
-    return if completion < follow_up_accepted && follow_up_accepted < follow_up_completed
-
-    raise 'Unexpected follow-up Update history'
+    updates
   end
 
   def self.wait_until(message)

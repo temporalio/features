@@ -1,9 +1,11 @@
 use crate::harness::{Feature, FeatureContext, FeatureFuture, FeatureOutcome};
 use anyhow::{Context, Result, ensure};
+use std::collections::HashMap;
 use std::time::Duration;
 use temporalio_client::{
-    Client, RpcOptions, WorkflowExecutionInfo, WorkflowGetResultOptions, WorkflowHandle,
-    WorkflowStartOptions, WorkflowStartUpdateOptions, errors::WorkflowUpdateError,
+    Client, RpcOptions, WorkflowExecuteUpdateOptions, WorkflowExecutionInfo,
+    WorkflowGetResultOptions, WorkflowHandle, WorkflowStartOptions, WorkflowStartUpdateOptions,
+    errors::WorkflowUpdateError,
 };
 use temporalio_common::protos::temporal::api::{
     common::v1::WorkflowExecution,
@@ -105,183 +107,223 @@ impl Feature for AcrossReset {
 
     fn execute<'a>(&'a self, ctx: &'a FeatureContext) -> FeatureFuture<'a> {
         Box::pin(async move {
-            // 1. Reapplied and accepted (delta 2)
-            // 2. Reapplied and rejected (delta -2)
-            // 3. Reset before Update completion (delta 3)
-            for (delta, reject, blocked) in [(2, false, false), (-2, true, false), (3, false, true)]
-            {
-                let workflow_id = format!("{}-{delta}", ctx.task_queue);
-                let original = ctx
-                    .client
-                    .start_workflow(
-                        Workflow::run,
-                        (),
-                        WorkflowStartOptions::new(ctx.task_queue.clone(), workflow_id.clone())
-                            .execution_timeout(Duration::from_secs(60))
-                            .build(),
-                    )
-                    .await?;
-                let original_id = original
-                    .info()
-                    .first_execution_run_id
-                    .as_deref()
-                    .or_else(|| original.run_id())
-                    .context("missing original run ID")?;
-                let original = pinned_handle(ctx, &workflow_id, original_id);
-                let boundary = wait_for_event(&original, |e| {
-                    e.event_type() == EventType::WorkflowTaskCompleted
-                })
-                .await?;
-                // 2. Enable Update A on the original run.
-                if reject {
-                    original
-                        .signal(Workflow::enable, (), Default::default())
-                        .await?;
-                    tokio::time::timeout(Duration::from_secs(30), async {
-                        while !original
-                            .query(Workflow::enabled, (), Default::default())
-                            .await?
-                        {
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                        }
-                        Ok::<_, anyhow::Error>(())
-                    })
-                    .await??;
-                }
-                // 3. Start the blocked Update and leave it incomplete.
-                let handle = original
-                    .start_update(
-                        Workflow::add,
-                        (delta, blocked),
-                        WorkflowStartUpdateOptions::builder()
-                            .update_id(UPDATE.to_owned())
-                            .build(),
-                    )
-                    .await?;
-                if !blocked {
-                    ensure!(handle.get_result(RpcOptions::default()).await? == delta);
-                }
-                // 2. Verify that the original run rejects Update B.
-                if reject {
-                    let outcome = original
-                        .execute_update(
-                            Workflow::add,
-                            (0, false),
-                            temporalio_client::WorkflowExecuteUpdateOptions::builder()
-                                .update_id(REJECTED.to_owned())
-                                .build(),
-                        )
-                        .await;
-                    // Rust SDK 1.2.0 wraps validator errors in an untyped ApplicationFailure.
-                    ensure!(
-                        matches!(outcome, Err(WorkflowUpdateError::Failed(ref failure)) if failure.message == "invalid delta"),
-                        "expected original validator failure, got {outcome:?}"
-                    );
-                }
-                check_history(&original, None, !blocked, false, false).await?;
-
-                let reset = ctx
-                    .client
-                    .connection()
-                    .workflow_service()
-                    .reset_workflow_execution(temporalio_client::tonic::Request::new(
-                        ResetWorkflowExecutionRequest {
-                            namespace: ctx.namespace.clone(),
-                            workflow_execution: Some(WorkflowExecution {
-                                workflow_id: workflow_id.clone(),
-                                run_id: original_id.to_owned(),
-                            }),
-                            reason: "verify Update reapplication".to_owned(),
-                            request_id: format!("reset-{workflow_id}"),
-                            workflow_task_finish_event_id: boundary,
-                            // 2. Exclude the enable signal so the reset run rejects Update A.
-                            reset_reapply_exclude_types: if reject {
-                                vec![ResetReapplyExcludeType::Signal.into()]
-                            } else {
-                                vec![]
-                            },
-                            ..Default::default()
-                        },
-                    ))
-                    .await?
-                    .into_inner();
-                ensure!(!reset.run_id.is_empty() && reset.run_id != original_id);
-                let reset = pinned_handle(ctx, &workflow_id, &reset.run_id);
-                let follow_up = !reject && !blocked;
-                let mut expected = if reject { 0 } else { delta };
-                if !reject {
-                    wait_for_event(&reset, |e| {
-                        matches!(
-                            &e.attributes,
-                            Some(Attributes::WorkflowExecutionUpdateAcceptedEventAttributes(a))
-                                if a.protocol_instance_id == UPDATE
-                        )
-                    })
-                    .await?;
-                    // 3. Verify the Update is still pending before releasing it on the reset run.
-                    if blocked {
-                        check_history(&reset, Some((boundary, original_id)), false, false, false)
-                            .await?;
-                        reset
-                            .signal(Workflow::release, (), Default::default())
-                            .await?;
-                    }
-                    ensure!(
-                        reset
-                            .get_update_handle(Workflow::add, UPDATE)
-                            .get_result(RpcOptions::default())
-                            .await?
-                            == delta
-                    );
-                }
-                // 1. Send a fresh Update after the reapplied Update completes.
-                if follow_up {
-                    expected += 5;
-                    ensure!(
-                        reset
-                            .execute_update(
-                                Workflow::add,
-                                (5, false),
-                                temporalio_client::WorkflowExecuteUpdateOptions::builder()
-                                    .update_id(FOLLOW_UP.to_owned())
-                                    .build(),
-                            )
-                            .await?
-                            == expected
-                    );
-                }
-                reset
-                    .signal(Workflow::finish, (), Default::default())
-                    .await?;
-                ensure!(
-                    reset
-                        .get_result(
-                            WorkflowGetResultOptions::builder()
-                                .follow_runs(false)
-                                .build()
-                        )
-                        .await?
-                        == expected
-                );
-                check_history(
-                    &reset,
-                    Some((boundary, original_id)),
-                    !reject,
-                    reject,
-                    follow_up,
-                )
-                .await?;
-            }
+            reapplied_and_accepted(ctx).await?;
+            reapplied_and_rejected(ctx).await?;
+            reset_before_completion(ctx).await?;
             Ok(FeatureOutcome::Passed)
         })
     }
 }
 
-fn pinned_handle(
+type Run = WorkflowHandle<Client, Workflow>;
+
+async fn reapplied_and_accepted(ctx: &FeatureContext) -> Result<()> {
+    let (original, boundary) = start_run(ctx, "accepted").await?;
+    ensure!(update_result(&original, UPDATE, 2).await? == 2);
+
+    let reset = reset_run(ctx, &original, boundary, &[]).await?;
+    wait_for_acceptance(&reset).await?;
+    ensure!(reapplied_result(&reset).await? == 2);
+    ensure!(update_result(&reset, FOLLOW_UP, 5).await? == 7);
+    ensure!(finish_run(&reset).await? == 7);
+
+    let updates = read_updates(&reset).await?;
+    ensure!(updates.len() == 2);
+    let reapplied = updates.get(UPDATE).context("missing reapplied Update")?;
+    let fresh = updates.get(FOLLOW_UP).context("missing fresh Update")?;
+    ensure!(boundary < reapplied.admitted && reapplied.admitted < reapplied.accepted);
+    ensure!(reapplied.accepted < reapplied.completed);
+    ensure!(fresh.admitted == 0);
+    ensure!(reapplied.completed < fresh.accepted && fresh.accepted < fresh.completed);
+    Ok(())
+}
+
+async fn reapplied_and_rejected(ctx: &FeatureContext) -> Result<()> {
+    let (original, boundary) = start_run(ctx, "rejected").await?;
+    original
+        .signal(Workflow::enable, (), Default::default())
+        .await?;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !original
+            .query(Workflow::enabled, (), Default::default())
+            .await?
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    ensure!(update_result(&original, UPDATE, -2).await? == -2);
+    let outcome = original
+        .execute_update(
+            Workflow::add,
+            (0, false),
+            WorkflowExecuteUpdateOptions::builder()
+                .update_id(REJECTED.to_owned())
+                .build(),
+        )
+        .await;
+    // Rust SDK 1.2.0 wraps validator errors in an untyped ApplicationFailure.
+    ensure!(
+        matches!(outcome, Err(WorkflowUpdateError::Failed(ref failure)) if failure.message == "invalid delta"),
+        "expected original validator failure, got {outcome:?}"
+    );
+    let updates = read_updates(&original).await?;
+    ensure!(updates.len() == 1 && !updates.contains_key(REJECTED));
+    let update_a = updates.get(UPDATE).context("missing Update A")?;
+    ensure!(update_a.admitted == 0);
+    ensure!(boundary < update_a.accepted && update_a.accepted < update_a.completed);
+
+    let reset = reset_run(ctx, &original, boundary, &[ResetReapplyExcludeType::Signal]).await?;
+    ensure!(finish_run(&reset).await? == 0);
+    let updates = read_updates(&reset).await?;
+    ensure!(updates.len() == 1 && !updates.contains_key(REJECTED));
+    let reapplied = updates.get(UPDATE).context("missing reapplied Update A")?;
+    ensure!(reapplied.admitted > boundary);
+    ensure!(reapplied.accepted == 0 && reapplied.completed == 0);
+    Ok(())
+}
+
+async fn reset_before_completion(ctx: &FeatureContext) -> Result<()> {
+    let (original, boundary) = start_run(ctx, "in-flight").await?;
+    original
+        .start_update(
+            Workflow::add,
+            (3, true),
+            WorkflowStartUpdateOptions::builder()
+                .update_id(UPDATE.to_owned())
+                .build(),
+        )
+        .await?;
+    let updates = read_updates(&original).await?;
+    ensure!(updates.len() == 1);
+    let in_flight = updates.get(UPDATE).context("missing original Update")?;
+    ensure!(in_flight.admitted == 0 && in_flight.accepted > boundary && in_flight.completed == 0);
+
+    let reset = reset_run(ctx, &original, boundary, &[]).await?;
+    wait_for_acceptance(&reset).await?;
+    let updates = read_updates(&reset).await?;
+    let reapplied = updates.get(UPDATE).context("missing reapplied Update")?;
+    ensure!(boundary < reapplied.admitted && reapplied.admitted < reapplied.accepted);
+    ensure!(reapplied.completed == 0);
+
+    reset
+        .signal(Workflow::release, (), Default::default())
+        .await?;
+    ensure!(reapplied_result(&reset).await? == 3);
+    ensure!(finish_run(&reset).await? == 3);
+    let updates = read_updates(&reset).await?;
+    ensure!(updates.len() == 1);
+    let completed = updates.get(UPDATE).context("missing completed Update")?;
+    ensure!(completed.completed > reapplied.accepted);
+    Ok(())
+}
+
+async fn start_run(ctx: &FeatureContext, scenario: &str) -> Result<(Run, i64)> {
+    let workflow_id = format!("{}-{scenario}", ctx.task_queue);
+    let started = ctx
+        .client
+        .start_workflow(
+            Workflow::run,
+            (),
+            WorkflowStartOptions::new(ctx.task_queue.clone(), workflow_id.clone())
+                .execution_timeout(Duration::from_secs(60))
+                .build(),
+        )
+        .await?;
+    let original_id = started
+        .info()
+        .first_execution_run_id
+        .as_deref()
+        .or_else(|| started.run_id())
+        .context("missing original run ID")?;
+    let original = pinned_handle(ctx, &workflow_id, original_id);
+    let initial = wait_for_event(&original, |e| {
+        e.event_type() == EventType::WorkflowTaskCompleted
+    })
+    .await?;
+    Ok((original, initial.event_id))
+}
+
+async fn reset_run(
     ctx: &FeatureContext,
-    workflow_id: &str,
-    run_id: &str,
-) -> WorkflowHandle<Client, Workflow> {
+    original: &Run,
+    boundary: i64,
+    excludes: &[ResetReapplyExcludeType],
+) -> Result<Run> {
+    let workflow_id = &original.info().workflow_id;
+    let original_id = original.run_id().context("missing original run ID")?;
+    let reset = ctx
+        .client
+        .connection()
+        .workflow_service()
+        .reset_workflow_execution(temporalio_client::tonic::Request::new(
+            ResetWorkflowExecutionRequest {
+                namespace: ctx.namespace.clone(),
+                workflow_execution: Some(WorkflowExecution {
+                    workflow_id: workflow_id.to_owned(),
+                    run_id: original_id.to_owned(),
+                }),
+                reason: "verify Update reapplication".to_owned(),
+                request_id: format!("reset-{workflow_id}"),
+                workflow_task_finish_event_id: boundary,
+                reset_reapply_exclude_types: excludes.iter().copied().map(i32::from).collect(),
+                ..Default::default()
+            },
+        ))
+        .await?
+        .into_inner();
+    ensure!(!reset.run_id.is_empty() && reset.run_id != original_id);
+    let run = pinned_handle(ctx, workflow_id, &reset.run_id);
+    let marker = wait_for_event(&run, |e| e.event_id == boundary).await?;
+    let Some(Attributes::WorkflowTaskFailedEventAttributes(failure)) = marker.attributes else {
+        anyhow::bail!("reset boundary is not a WorkflowTaskFailed event");
+    };
+    ensure!(failure.cause == i32::from(WorkflowTaskFailedCause::ResetWorkflow));
+    ensure!(failure.base_run_id == original_id);
+    ensure!(failure.new_run_id == reset.run_id);
+    Ok(run)
+}
+
+async fn update_result(run: &Run, id: &str, delta: i32) -> Result<i32> {
+    Ok(run
+        .execute_update(
+            Workflow::add,
+            (delta, false),
+            WorkflowExecuteUpdateOptions::builder()
+                .update_id(id.to_owned())
+                .build(),
+        )
+        .await?)
+}
+
+async fn reapplied_result(run: &Run) -> Result<i32> {
+    Ok(run
+        .get_update_handle(Workflow::add, UPDATE)
+        .get_result(RpcOptions::default())
+        .await?)
+}
+
+async fn finish_run(run: &Run) -> Result<i32> {
+    run.signal(Workflow::finish, (), Default::default()).await?;
+    Ok(run
+        .get_result(
+            WorkflowGetResultOptions::builder()
+                .follow_runs(false)
+                .build(),
+        )
+        .await?)
+}
+
+async fn wait_for_acceptance(run: &Run) -> Result<()> {
+    wait_for_event(run, |e| {
+        matches!(&e.attributes,
+            Some(Attributes::WorkflowExecutionUpdateAcceptedEventAttributes(a)) if a.protocol_instance_id == UPDATE)
+    }).await?;
+    Ok(())
+}
+
+fn pinned_handle(ctx: &FeatureContext, workflow_id: &str, run_id: &str) -> Run {
     WorkflowHandle::new(
         ctx.client.clone(),
         WorkflowExecutionInfo::builder()
@@ -293,17 +335,17 @@ fn pinned_handle(
 }
 
 async fn wait_for_event(
-    handle: &WorkflowHandle<Client, Workflow>,
+    handle: &Run,
     predicate: impl Fn(&HistoryEvent) -> bool,
-) -> Result<i64> {
+) -> Result<HistoryEvent> {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let events = handle
                 .fetch_history(Default::default())
                 .into_events()
                 .await?;
-            if let Some(event) = events.iter().find(|e| predicate(e)) {
-                return Ok(event.event_id);
+            if let Some(event) = events.into_iter().find(|e| predicate(e)) {
+                return Ok(event);
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -312,92 +354,47 @@ async fn wait_for_event(
     .context("expected history event was not recorded")?
 }
 
-async fn check_history(
-    handle: &WorkflowHandle<Client, Workflow>,
-    boundary: Option<(i64, &str)>,
-    completed: bool,
-    rejected: bool,
-    follow_up: bool,
-) -> Result<()> {
-    let (mut reset, mut admitted, mut accepted, mut completion) = (0, 0, 0, 0);
-    let (mut follow_up_accepted, mut follow_up_completed) = (0, 0);
-    for event in handle
-        .fetch_history(Default::default())
-        .into_events()
-        .await?
-    {
+#[derive(Default)]
+struct UpdateEvents {
+    admitted: i64,
+    accepted: i64,
+    completed: i64,
+}
+
+async fn read_updates(run: &Run) -> Result<HashMap<String, UpdateEvents>> {
+    let mut updates = HashMap::<String, UpdateEvents>::new();
+    let mut accepted = HashMap::new();
+    for event in run.fetch_history(Default::default()).into_events().await? {
         let id = event.event_id;
-        if let Some((boundary_id, base_run_id)) = boundary
-            && boundary_id == id
-        {
-            let Some(Attributes::WorkflowTaskFailedEventAttributes(failure)) = &event.attributes
-            else {
-                anyhow::bail!("reset boundary is not a WorkflowTaskFailed event");
-            };
-            ensure!(failure.cause == i32::from(WorkflowTaskFailedCause::ResetWorkflow));
-            ensure!(failure.base_run_id == base_run_id);
-            ensure!(Some(failure.new_run_id.as_str()) == handle.run_id());
-            reset = id;
-        }
         match event.attributes {
             Some(Attributes::WorkflowExecutionUpdateAdmittedEventAttributes(a)) => {
-                ensure!(
-                    a.request
-                        .and_then(|r| r.meta)
-                        .is_some_and(|m| m.update_id == UPDATE)
-                );
-                ensure!(a.origin == i32::from(UpdateAdmittedEventOrigin::Reapply) && admitted == 0);
-                admitted = id;
+                ensure!(a.origin == i32::from(UpdateAdmittedEventOrigin::Reapply));
+                let meta = a
+                    .request
+                    .and_then(|r| r.meta)
+                    .context("missing Update metadata")?;
+                let events = updates.entry(meta.update_id).or_default();
+                ensure!(events.admitted == 0);
+                events.admitted = id;
             }
             Some(Attributes::WorkflowExecutionUpdateAcceptedEventAttributes(a)) => {
-                if a.protocol_instance_id == FOLLOW_UP {
-                    ensure!(follow_up && follow_up_accepted == 0);
-                    follow_up_accepted = id;
-                    continue;
-                }
-                ensure!(a.protocol_instance_id == UPDATE && accepted == 0);
-                accepted = id;
+                let events = updates.entry(a.protocol_instance_id.clone()).or_default();
+                ensure!(events.accepted == 0);
+                events.accepted = id;
+                accepted.insert(id, a.protocol_instance_id);
             }
             Some(Attributes::WorkflowExecutionUpdateCompletedEventAttributes(a)) => {
-                if follow_up_accepted != 0 && a.accepted_event_id == follow_up_accepted {
-                    ensure!(follow_up_completed == 0);
-                    follow_up_completed = id;
-                    continue;
-                }
-                ensure!(a.accepted_event_id == accepted && completion == 0);
-                completion = id;
+                let key = accepted
+                    .get(&a.accepted_event_id)
+                    .context("missing Update acceptance")?;
+                let events = updates.get_mut(key).context("missing accepted Update")?;
+                ensure!(events.completed == 0);
+                events.completed = id;
             }
             _ => ensure!(event.event_type() != EventType::WorkflowExecutionUpdateRejected),
         }
     }
-    if let Some((id, _)) = boundary {
-        ensure!(
-            reset == id && admitted > reset,
-            "expected reset marker and readmission"
-        );
-    } else {
-        ensure!(admitted == 0, "unexpected admission on original run");
-    }
-    ensure!(
-        if rejected {
-            accepted == 0
-        } else {
-            accepted > admitted
-        },
-        "unexpected acceptance history"
-    );
-    ensure!(
-        if completed {
-            completion > accepted
-        } else {
-            completion == 0
-        },
-        "unexpected completion history"
-    );
-    if follow_up {
-        ensure!(completion < follow_up_accepted && follow_up_accepted < follow_up_completed);
-    }
-    Ok(())
+    Ok(updates)
 }
 
 pub fn feature() -> Box<dyn Feature> {

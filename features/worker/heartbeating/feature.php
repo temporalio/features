@@ -7,6 +7,7 @@ namespace Harness\Feature\Worker\Heartbeating;
 use Harness\Attribute\Check;
 use Harness\Runtime\Feature;
 use Harness\Runtime\State;
+use Temporal\Api\Enums\V1\WorkerStatus;
 use Temporal\Api\Workflowservice\V1\DescribeWorkerRequest;
 use Temporal\Api\Workflowservice\V1\ListWorkersRequest;
 use Temporal\Client\GRPC\Context;
@@ -42,7 +43,8 @@ class FeatureChecker
                 $response = $serviceClient->ListWorkers($list, $context);
                 foreach ($response->getWorkersInfo() as $worker) {
                     $heartbeat = $worker->getWorkerHeartbeat();
-                    if ($heartbeat?->getTaskQueue() === $taskQueue) {
+                    if ($heartbeat?->getTaskQueue() === $taskQueue
+                        && $heartbeat->getStatus() === WorkerStatus::WORKER_STATUS_RUNNING) {
                         $instanceKey = $heartbeat->getWorkerInstanceKey();
                         Assert::stringNotEmpty($instanceKey, 'Listed worker has no instance key');
                         break;

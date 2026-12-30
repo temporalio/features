@@ -171,11 +171,7 @@ public class Main implements Runnable {
                 .filter(p -> p.dir.equals(pieces[0]))
                 .findAny()
                 .orElseThrow(
-                    () ->
-                        new NoSuchElementException(
-                            "feature "
-                                + pieces[0]
-                                + " not found. Make sure you add it to PreparedFeature.ALL"));
+                    () -> new NoSuchElementException("feature " + pieces[0] + " not found"));
 
         log.info("Running feature {}", feature.dir);
         var config = new Runner.Config();

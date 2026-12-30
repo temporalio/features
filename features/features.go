@@ -71,6 +71,8 @@ import (
 	schedule_duplicate_error "github.com/temporalio/features/features/schedule/duplicate_error"
 	schedule_pause "github.com/temporalio/features/features/schedule/pause"
 	schedule_trigger "github.com/temporalio/features/features/schedule/trigger"
+	search_attributes_set "github.com/temporalio/features/features/search_attributes/set"
+	search_attributes_upsert "github.com/temporalio/features/features/search_attributes/upsert"
 	serialization_context_activity_payloads "github.com/temporalio/features/features/serialization_context/activity_payloads"
 	serialization_context_async_activity_completion "github.com/temporalio/features/features/serialization_context/async_activity_completion"
 	serialization_context_child_workflow_payloads "github.com/temporalio/features/features/serialization_context/child_workflow_payloads"
@@ -171,6 +173,8 @@ func init() {
 		schedule_duplicate_error.Feature,
 		schedule_pause.Feature,
 		schedule_trigger.Feature,
+		search_attributes_set.Feature,
+		search_attributes_upsert.Feature,
 		serialization_context_activity_payloads.Feature,
 		serialization_context_async_activity_completion.Feature,
 		serialization_context_child_workflow_payloads.Feature,

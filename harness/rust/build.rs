@@ -32,6 +32,14 @@ fn main() {
     sources.sort();
     let mut registry = String::new();
     let mut entries = String::new();
+    if env::var_os("CARGO_FEATURE_CROSS_LANGUAGE").is_none() {
+        writeln!(
+            registry,
+            "#[path = {:?}]\nmod search_attributes;",
+            feature_dir.join("search_attributes/common.rs")
+        )
+        .unwrap();
+    }
     for (index, source) in sources.into_iter().enumerate() {
         let config = source.parent().unwrap().join("config.json");
         let cross_language = fs::read_to_string(config)

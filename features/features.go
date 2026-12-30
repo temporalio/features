@@ -69,6 +69,8 @@ import (
 	schedule_basic "github.com/temporalio/features/features/schedule/basic"
 	schedule_cron "github.com/temporalio/features/features/schedule/cron"
 	schedule_duplicate_error "github.com/temporalio/features/features/schedule/duplicate_error"
+	schedule_overlap_buffer_one "github.com/temporalio/features/features/schedule/overlap_buffer_one"
+	schedule_overlap_skip "github.com/temporalio/features/features/schedule/overlap_skip"
 	schedule_pause "github.com/temporalio/features/features/schedule/pause"
 	schedule_trigger "github.com/temporalio/features/features/schedule/trigger"
 	serialization_context_activity_payloads "github.com/temporalio/features/features/serialization_context/activity_payloads"
@@ -169,6 +171,8 @@ func init() {
 		schedule_basic.Feature,
 		schedule_cron.Feature,
 		schedule_duplicate_error.Feature,
+		schedule_overlap_buffer_one.Feature,
+		schedule_overlap_skip.Feature,
 		schedule_pause.Feature,
 		schedule_trigger.Feature,
 		serialization_context_activity_payloads.Feature,

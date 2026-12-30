@@ -58,6 +58,8 @@ public class PreparedFeature {
           schedule.basic.feature.Impl.class,
           schedule.cron.feature.Impl.class,
           schedule.duplicate_error.feature.Impl.class,
+          schedule.overlap_buffer_one.feature.Impl.class,
+          schedule.overlap_skip.feature.Impl.class,
           schedule.pause.feature.Impl.class,
           schedule.trigger.feature.Impl.class,
           serialization_context.activity_payloads.feature.Impl.class,

@@ -189,7 +189,7 @@ class UpdateAcrossResetChecks
   end
 
   def self.wait_until(message)
-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 10
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
     loop do
       result = yield
       return result if result

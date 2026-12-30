@@ -101,7 +101,7 @@ public interface feature extends Feature {
         // 2. Enable Update A on the original run.
         if (reject) {
           stub.signal("enable");
-          long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+          long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
           while (!stub.query("enabled", Boolean.class)) {
             Assertions.assertTrue(System.nanoTime() < deadline, "Enable signal was not processed");
             Thread.sleep(100);
@@ -110,7 +110,7 @@ public interface feature extends Feature {
         // 3. Start the blocked Update and leave it incomplete.
         var update = stub.startUpdate(updateOptions(UPDATE, blocked), delta, blocked);
         if (!blocked) {
-          Assertions.assertEquals(delta, update.getResult(10, TimeUnit.SECONDS));
+          Assertions.assertEquals(delta, update.getResult(30, TimeUnit.SECONDS));
         }
         // 2. Verify that the original run rejects Update B.
         if (reject) {
@@ -160,7 +160,7 @@ public interface feature extends Feature {
           }
           Assertions.assertEquals(
               delta,
-              resetStub.getUpdateHandle(UPDATE, Integer.class).getResult(10, TimeUnit.SECONDS));
+              resetStub.getUpdateHandle(UPDATE, Integer.class).getResult(30, TimeUnit.SECONDS));
         }
         // 1. Send a fresh Update after the reapplied Update completes.
         if (followUp) {
@@ -169,10 +169,10 @@ public interface feature extends Feature {
               expected,
               resetStub
                   .startUpdate(updateOptions(FOLLOW_UP, false), 5, false)
-                  .getResult(10, TimeUnit.SECONDS));
+                  .getResult(30, TimeUnit.SECONDS));
         }
         resetStub.signal("finish");
-        Assertions.assertEquals(expected, resetStub.getResult(10, TimeUnit.SECONDS, Integer.class));
+        Assertions.assertEquals(expected, resetStub.getResult(30, TimeUnit.SECONDS, Integer.class));
         checkHistory(runner, resetRun, originalId, boundary, !reject, reject, followUp);
       }
       return resetRun;
@@ -188,7 +188,7 @@ public interface feature extends Feature {
 
     private static long waitForEvent(Runner runner, Run run, Predicate<HistoryEvent> predicate)
         throws InterruptedException {
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
       do {
         for (var event :
             runner

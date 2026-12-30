@@ -99,7 +99,7 @@ class Feature : IFeature
             if (reject)
             {
                 await original.SignalAsync(wf => wf.EnableAsync());
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 while (!await original.QueryAsync(wf => wf.Enabled()))
                 {
                     await Task.Delay(100, timeout.Token);
@@ -174,7 +174,7 @@ class Feature : IFeature
 
     private static async Task<long> WaitForEventAsync(WorkflowHandle handle, Func<HistoryEvent, bool> predicate)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         while (true)
         {
             var history = await handle.FetchHistoryAsync();

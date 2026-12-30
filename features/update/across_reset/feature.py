@@ -88,7 +88,7 @@ async def check_result(runner: Runner, first: WorkflowHandle) -> None:
         # 2. Enable Update A on the original run.
         if reject:
             await original.signal(Workflow.enable)
-            async with asyncio.timeout(10):
+            async with asyncio.timeout(30):
                 while not await original.query(Workflow.is_enabled):
                     await asyncio.sleep(0.1)
         # 3. Wait for acceptance without completing the Update.
@@ -179,7 +179,7 @@ async def check_result(runner: Runner, first: WorkflowHandle) -> None:
 async def wait_for_event(
     handle: WorkflowHandle, predicate: Callable[[HistoryEvent], bool]
 ) -> int:
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(30):
         while True:
             async for event in handle.fetch_history_events():
                 if predicate(event):

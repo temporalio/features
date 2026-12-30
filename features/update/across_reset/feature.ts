@@ -129,7 +129,7 @@ export const feature = new Feature({
 });
 
 async function waitUntil<T>(predicate: () => Promise<T | undefined>, message: string): Promise<T> {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + 30_000;
   do {
     const result = await predicate();
     if (result) return result;

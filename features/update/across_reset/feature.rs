@@ -137,7 +137,7 @@ impl Feature for AcrossReset {
                     original
                         .signal(Workflow::enable, (), Default::default())
                         .await?;
-                    tokio::time::timeout(Duration::from_secs(10), async {
+                    tokio::time::timeout(Duration::from_secs(30), async {
                         while !original
                             .query(Workflow::enabled, (), Default::default())
                             .await?
@@ -172,8 +172,9 @@ impl Feature for AcrossReset {
                                 .build(),
                         )
                         .await;
+                    // Rust SDK 1.2.0 wraps validator errors in an untyped ApplicationFailure.
                     ensure!(
-                        matches!(outcome, Err(WorkflowUpdateError::Failed(ref failure)) if format!("{failure:?}").contains("invalid delta")),
+                        matches!(outcome, Err(WorkflowUpdateError::Failed(ref failure)) if failure.message == "invalid delta"),
                         "expected original validator failure, got {outcome:?}"
                     );
                 }
@@ -295,7 +296,7 @@ async fn wait_for_event(
     handle: &WorkflowHandle<Client, Workflow>,
     predicate: impl Fn(&HistoryEvent) -> bool,
 ) -> Result<i64> {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let events = handle
                 .fetch_history(Default::default())

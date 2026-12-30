@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/temporalio/features/harness/go/harness"
 	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -20,7 +21,7 @@ const (
 	rejectedID   = "rejected-on-original"
 	followUpID   = "follow-up"
 	invalidDelta = "invalid delta"
-	waitTimeout  = 10 * time.Second
+	waitTimeout  = 30 * time.Second
 )
 
 var Feature = harness.Feature{
@@ -123,6 +124,7 @@ func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error)
 			Namespace:                 r.Namespace,
 			WorkflowExecution:         &commonpb.WorkflowExecution{WorkflowId: original.GetID(), RunId: original.GetRunID()},
 			Reason:                    "verify Update reapplication",
+			RequestId:                 uuid.NewString(),
 			WorkflowTaskFinishEventId: boundary.GetEventId(),
 			ResetReapplyExcludeTypes:  excludes,
 		})

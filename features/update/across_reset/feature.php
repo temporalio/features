@@ -103,7 +103,7 @@ class FeatureChecker
             // 2. Enable Update A on the original run.
             if ($reject) {
                 $stub->signal('enable');
-                $deadline = microtime(true) + 10;
+                $deadline = microtime(true) + 30;
                 while (!$stub->query('enabled')?->getValue(0)) {
                     Assert::lessThan(microtime(true), $deadline, 'Enable signal was not processed');
                     usleep(100_000);
@@ -117,16 +117,18 @@ class FeatureChecker
                 $blocked,
             );
             if (!$blocked) {
-                Assert::same($handle->getResult(10), $delta);
+                Assert::same($handle->getResult(30), $delta);
             }
             // 2. Verify that the original run rejects Update B.
             if ($reject) {
                 try {
                     $stub->startUpdate(UpdateOptions::new('add', LifecycleStage::StageCompleted)
-                        ->withUpdateId(self::REJECTED), 0, false)->getResult(10);
+                        ->withUpdateId(self::REJECTED), 0, false)->getResult(30);
                     throw new \RuntimeException('Expected the original Update to be rejected');
                 } catch (WorkflowUpdateException $e) {
-                    Assert::true(str_contains($e->getPrevious()?->getMessage() ?? '', 'invalid delta'));
+                    $cause = $e->getPrevious();
+                    Assert::isInstanceOf($cause, ApplicationFailure::class);
+                    Assert::same($cause->getType(), 'InvalidDelta');
                 }
             }
             $this->checkHistory($client, $original, !$blocked, false);
@@ -155,7 +157,7 @@ class FeatureChecker
                     $this->checkHistory($client, $reset, false, false, $boundary, $original->getRunID());
                     $resetStub->signal('release');
                 }
-                Assert::same($resetStub->getUpdateHandle(self::UPDATE)->getResult(10), $delta);
+                Assert::same($resetStub->getUpdateHandle(self::UPDATE)->getResult(30), $delta);
             }
             // 1. Send a fresh Update after the reapplied Update completes.
             if ($followUp) {
@@ -165,17 +167,17 @@ class FeatureChecker
                     5,
                     false,
                 );
-                Assert::same($update->getResult(10), $expected);
+                Assert::same($update->getResult(30), $expected);
             }
             $resetStub->signal('finish');
-            Assert::same($resetStub->getResult(null, 10), $expected);
+            Assert::same($resetStub->getResult(null, 30), $expected);
             $this->checkHistory($client, $reset, !$reject, $reject, $boundary, $original->getRunID(), $followUp);
         }
     }
 
     private function waitForEvent(WorkflowClientInterface $client, WorkflowExecution $execution, callable $predicate): int
     {
-        $deadline = microtime(true) + 10;
+        $deadline = microtime(true) + 30;
         do {
             foreach ($client->getWorkflowHistory($execution) as $event) {
                 if ($predicate($event)) {

@@ -80,11 +80,13 @@ func reappliedAndAccepted(ctx context.Context, r *harness.Runner) {
 	original, resetPoint := startRun(ctx, r)
 	checkUpdateResult(ctx, r, startUpdate(ctx, r, original, updateID, client.WorkflowUpdateStageCompleted, 2, false), 2)
 
+	// Reset to before the original Update, then wait for it without resending it.
 	reset := resetRun(ctx, r, original, resetPoint)
 	checkUpdateResult(ctx, r, waitForReappliedAcceptance(ctx, r, reset), 2)
 	checkUpdateResult(ctx, r, startUpdate(ctx, r, reset, followUpID, client.WorkflowUpdateStageCompleted, 5, false), 7)
 	r.Require.Equal(7, finishRun(ctx, r, reset))
 
+	// History distinguishes the reapplied Update from the fresh one and proves their order.
 	updates := readUpdates(ctx, r, reset)
 	reapplied, fresh := updates[updateID], updates[followUpID]
 	r.Require.Len(updates, 2)
@@ -97,6 +99,7 @@ func reappliedAndAccepted(ctx context.Context, r *harness.Runner) {
 }
 
 func reappliedAndRejected(ctx context.Context, r *harness.Runner) {
+	// On the original run, the signal allows Update A to complete but does not allow Update B.
 	original, resetPoint := startRun(ctx, r)
 	signal(ctx, r, original, "enable")
 	r.Require.NoError(r.QueryUntilEventually(ctx, original, "enabled", true, 100*time.Millisecond, waitTimeout))
@@ -114,8 +117,11 @@ func reappliedAndRejected(ctx context.Context, r *harness.Runner) {
 	r.Require.Greater(updateA.accepted, resetPoint)
 	r.Require.Greater(updateA.completed, updateA.accepted)
 
+	// Exclude the signal from reapplication so Update A is invalid on the reset run.
 	reset := resetRun(ctx, r, original, resetPoint, enumspb.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL)
 	r.Require.Zero(finishRun(ctx, r, reset))
+
+	// Check the closed run: A was readmitted but never accepted or completed, and B is absent.
 	updates := readUpdates(ctx, r, reset)
 	r.Require.NotContains(updates, rejectedID)
 	r.Require.Len(updates, 1)
@@ -126,6 +132,7 @@ func reappliedAndRejected(ctx context.Context, r *harness.Runner) {
 }
 
 func resetBeforeCompletion(ctx context.Context, r *harness.Runner) client.WorkflowRun {
+	// Leave the Update accepted but incomplete on the original run.
 	original, resetPoint := startRun(ctx, r)
 	startUpdate(ctx, r, original, updateID, client.WorkflowUpdateStageAccepted, 3, true)
 	originalUpdates := readUpdates(ctx, r, original)
@@ -135,6 +142,7 @@ func resetBeforeCompletion(ctx context.Context, r *harness.Runner) client.Workfl
 	r.Require.Greater(inFlight.accepted, resetPoint)
 	r.Require.Zero(inFlight.completed)
 
+	// The same Update must still be incomplete after acceptance on the reset run.
 	reset := resetRun(ctx, r, original, resetPoint)
 	handle := waitForReappliedAcceptance(ctx, r, reset)
 	reapplied := readUpdates(ctx, r, reset)[updateID]
@@ -142,6 +150,7 @@ func resetBeforeCompletion(ctx context.Context, r *harness.Runner) client.Workfl
 	r.Require.Greater(reapplied.accepted, reapplied.admitted)
 	r.Require.Zero(reapplied.completed)
 
+	// Release only the reset run and verify that the Update changes state once.
 	signal(ctx, r, reset, "release")
 	checkUpdateResult(ctx, r, handle, 3)
 	r.Require.Equal(3, finishRun(ctx, r, reset))

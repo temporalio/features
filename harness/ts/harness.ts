@@ -15,11 +15,14 @@ import {
 import * as proto from '@temporalio/proto';
 import { DataConverter, UntypedActivities, Workflow, WorkflowResultType } from '@temporalio/common';
 import {
+  DefaultLogger,
   IllegalStateError,
   Worker,
   WorkerOptions,
   NativeConnection,
   NativeConnectionOptions,
+  Runtime,
+  RuntimeOptions,
 } from '@temporalio/worker';
 import { ConnectionInjectorInterceptor } from './activity-interceptors';
 import type { ReplaceNested } from './type-helpers';
@@ -30,6 +33,8 @@ export type { ReplaceNested };
 export interface FeatureOptions<W extends Workflow, A extends UntypedActivities> {
   /** Additional client configuration, including client-side tracing plugins. */
   clientOptions?: Partial<ClientOptions>;
+
+  runtimeOptions?: RuntimeOptions;
 
   /**
    * Workflow to execute. This defaults to `import(workflowsPath).workflow` if
@@ -154,12 +159,9 @@ export class Runner<W extends Workflow, A extends UntypedActivities> {
       address: options.address,
       tls: options.tlsConfig,
     };
-    const nativeConn = await NativeConnection.connect(nativeConnectionOpts);
-
     // Create and start the worker
     const workflowsPath = feature.options.workflowsPath ?? require.resolve(path.join(source.absDir, 'feature.js'));
-    const workerOpts: WorkerOptions = {
-      connection: nativeConn,
+    let workerOpts: WorkerOptions = {
       namespace: options.namespace,
       workflowsPath,
       activities: feature.activities,
@@ -185,7 +187,18 @@ export class Runner<W extends Workflow, A extends UntypedActivities> {
       },
       ...feature.options.workerOptions,
     };
-    const worker = options.role === 'client' ? undefined : await Worker.create(workerOpts);
+    let runtime: Runtime | undefined;
+    let nativeConn: NativeConnection | undefined;
+    let worker: Worker | undefined;
+    try {
+      runtime = Runtime.install({ logger: new DefaultLogger('WARN'), ...feature.options.runtimeOptions });
+      nativeConn = await NativeConnection.connect(nativeConnectionOpts);
+      workerOpts = { connection: nativeConn, ...workerOpts };
+      worker = options.role === 'client' ? undefined : await Worker.create(workerOpts);
+    } catch (err) {
+      await Promise.allSettled([connection.close(), nativeConn ? nativeConn.close() : runtime?.shutdown()]);
+      throw err;
+    }
     const workerRunPromise = (async () => {
       if (worker) await worker.run();
     })();
@@ -312,8 +325,7 @@ export class Runner<W extends Workflow, A extends UntypedActivities> {
     try {
       await this._workerRunPromise;
     } finally {
-      await this.client.connection.close();
-      await this.nativeConnection.close();
+      await Promise.all([this.client.connection.close(), this.nativeConnection.close()]);
     }
   }
 

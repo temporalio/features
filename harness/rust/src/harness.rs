@@ -20,6 +20,7 @@ use temporalio_common::protos::temporal::api::{
 };
 use temporalio_sdk::{
     Runtime, Worker, WorkerOptions,
+    runtime::RuntimeOptions,
     workflow_replayer::{WorkflowReplayer, WorkflowReplayerOptions},
 };
 use tokio_util::sync::CancellationToken;
@@ -44,6 +45,11 @@ pub type Registry = Vec<(&'static str, Box<dyn Feature>)>;
 /// to enable replay of the feature's current execution histories after worker shutdown.
 /// Client-only features can leave worker and replay options unset.
 pub trait Feature {
+    /// Override the runtime used by this feature's worker.
+    fn runtime_options(&self) -> Result<Option<RuntimeOptions>> {
+        Ok(None)
+    }
+
     /// Override data conversion, interceptors, or other public client options.
     fn configure_client(&self, client: Client) -> Result<Client> {
         Ok(client)
@@ -225,7 +231,15 @@ async fn run_feature(
         if worker_options.graceful_shutdown_period.is_none() {
             worker_options.graceful_shutdown_period = Some(Duration::from_secs(5));
         }
-        let mut worker = Worker::new(runtime, ctx.client.clone(), worker_options)?;
+        let custom_runtime = feature
+            .runtime_options()?
+            .map(Runtime::from_current_tokio)
+            .transpose()?;
+        let mut worker = Worker::new(
+            custom_runtime.as_ref().unwrap_or(runtime),
+            ctx.client.clone(),
+            worker_options,
+        )?;
         let shutdown = worker.shutdown_handle();
         supervise(worker.run(), shutdown, driver, SHUTDOWN_TIMEOUT).await?
     } else {

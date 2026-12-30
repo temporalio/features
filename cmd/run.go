@@ -38,6 +38,7 @@ import (
 
 // nexusFeatureDirPrefix preserves automatic endpoint creation for Nexus features.
 const nexusFeatureDirPrefix = "nexus/"
+const workerHeartbeatingFeature = "worker/heartbeating"
 
 const (
 	summaryListenAddr               = "127.0.0.1:0"
@@ -396,7 +397,7 @@ func (r *Runner) runFeatures(ctx context.Context, features []*RunFeature, patter
 		if i > 0 {
 			fmt.Println()
 		}
-		if err := r.runBatch(ctx, batch); err != nil {
+		if err := r.runBatch(ctx, batch, len(patterns) > 0); err != nil {
 			return err
 		}
 	}
@@ -421,7 +422,7 @@ func (r *Runner) filterFeaturesForExternalServer(features []*RunFeature, pattern
 	return filtered
 }
 
-func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
+func (r *Runner) runBatch(ctx context.Context, batch runBatch, explicitSelection bool) error {
 	config := r.config
 	config.NamespaceCapabilitiesJSON = batch.CapabilitiesJSON
 	if config.Namespace == "" {
@@ -459,6 +460,12 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 			config.Server, config.Namespace, config.ClientCertPath, config.ClientKeyPath, config.CACertPath, config.TLSServerName)
 		if err != nil {
 			return err
+		}
+		if err := r.preflightWorkerHeartbeating(ctx, config, batch.Run, explicitSelection); err != nil {
+			return err
+		}
+		if len(batch.Run.Features) == 0 {
+			return nil
 		}
 	}
 	if err := r.assertNamespaceCapabilities(ctx, config, batch.Capabilities); err != nil {
@@ -870,6 +877,62 @@ func (r *Runner) summaryServer(l net.Listener, out chan<- Summary) {
 func rootDir() string {
 	_, currFile, _, _ := runtime.Caller(0)
 	return filepath.Dir(filepath.Dir(currFile))
+}
+
+func (r *Runner) preflightWorkerHeartbeating(ctx context.Context, config RunConfig, run *cmd.Run, explicitSelection bool) error {
+	for i, feature := range run.Features {
+		if feature.Dir != workerHeartbeatingFeature {
+			continue
+		}
+
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		tlsConfig, err := harness.LoadTLSConfig(config.ClientCertPath, config.ClientKeyPath, config.CACertPath, config.TLSServerName)
+		if err != nil {
+			return fmt.Errorf("load TLS config for worker heartbeat preflight: %w", err)
+		}
+		cl, err := client.DialContext(ctx, client.Options{
+			HostPort:          config.Server,
+			Namespace:         config.Namespace,
+			Logger:            r.log,
+			ConnectionOptions: client.ConnectionOptions{TLS: tlsConfig},
+		})
+		if err != nil {
+			return fmt.Errorf("connect for worker heartbeat preflight: %w", err)
+		}
+		defer cl.Close()
+
+		const enableListing = "server does not support worker listing; use a server with ListWorkers support and enable frontend.ListWorkersEnabled if required"
+		const enableHeartbeats = "worker heartbeating is not enabled for the namespace; use a server with worker heartbeat support and enable frontend.WorkerHeartbeatsEnabled if required"
+		reason := ""
+		service := cl.WorkflowService()
+		_, err = service.ListWorkers(ctx, &workflowservice.ListWorkersRequest{Namespace: config.Namespace, PageSize: 1})
+		var unimplemented *serviceerror.Unimplemented
+		switch {
+		case errors.As(err, &unimplemented):
+			reason = enableListing
+		case err != nil:
+			return fmt.Errorf("ListWorkers preflight for %s: %w", feature.Dir, err)
+		default:
+			resp, err := service.DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: config.Namespace})
+			if err != nil {
+				return fmt.Errorf("DescribeNamespace preflight for %s: %w", feature.Dir, err)
+			}
+			if !resp.GetNamespaceInfo().GetCapabilities().GetWorkerHeartbeats() {
+				reason = enableHeartbeats
+			}
+		}
+		if reason == "" {
+			return nil
+		}
+		if explicitSelection {
+			return fmt.Errorf("cannot run %s: %s", feature.Dir, reason)
+		}
+		r.logFeatureSummary("default", Summary{{Name: feature.SummaryName(), Outcome: "SKIPPED", Message: reason}})
+		run.Features = append(run.Features[:i], run.Features[i+1:]...)
+		return nil
+	}
+	return nil
 }
 
 // createNexusEndpoints creates an endpoint for Nexus features and features that request one.

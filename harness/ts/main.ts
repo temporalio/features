@@ -1,7 +1,6 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import { Command } from 'commander';
-import { Runtime, DefaultLogger } from '@temporalio/worker';
 import pkg from '@temporalio/worker/internal/pkg';
 import { TLSConfig } from '@temporalio/client';
 import { FeatureSource, Runner } from './harness';
@@ -36,8 +35,6 @@ async function run() {
   }
 
   console.log('Running TypeScript SDK version ' + pkg.version, 'against', opts.server);
-
-  Runtime.install({ logger: new DefaultLogger('WARN') });
 
   // Collect all feature sources
   const featureRootDir = path.join(__dirname, '../../features');

@@ -43,6 +43,13 @@ final class Runner
         $run->tlsCert === null or $rrCommand = [...$rrCommand, '-o', "temporal.tls.cert={$run->tlsCert}"];
         $run->tlsCaCert === null or $rrCommand = [...$rrCommand, '-o', "temporal.tls.ca-cert={$run->tlsCaCert}"];
 
+        foreach ($run->features as $feature) {
+            if ($feature->dir === 'worker/heartbeating') {
+                $rrCommand = [...$rrCommand, '-o', 'temporal.worker_heartbeat_interval=1s'];
+                break;
+            }
+        }
+
         $this->process = new Process($rrCommand);
         $this->process->setTimeout(null);
         $this->process->start();

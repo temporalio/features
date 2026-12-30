@@ -2,7 +2,7 @@ import groovy.json.JsonSlurper
 
 plugins {
     id 'java'
-    id 'com.diffplug.spotless' version '6.18.0'
+    id 'com.diffplug.spotless' version '7.2.1'
 }
 
 group 'io.temporal'
@@ -23,13 +23,19 @@ repositories {
 spotless {
     ratchetFrom 'origin/main'
     java {
-        googleJavaFormat('1.16.0')
+        googleJavaFormat('1.17.0')
         targetExclude 'build/generated/**'
     }
 }
 
 
 dependencies {
+    implementation platform('com.fasterxml.jackson:jackson-bom:2.18.11')
+
+    constraints {
+        implementation 'net.minidev:json-smart:2.5.2'
+    }
+
     implementation 'ch.qos.logback:logback-classic:1.6.10'
     implementation 'com.google.guava:guava:31.0.1-jre'
     implementation 'com.google.code.gson:gson:2.8.9'

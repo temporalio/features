@@ -21,7 +21,7 @@ repositories {
 spotless {
     ratchetFrom 'origin/main'
     java {
-        googleJavaFormat('1.16.0')
+        googleJavaFormat('1.17.0')
     }
 }
 

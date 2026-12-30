@@ -24,6 +24,7 @@ import (
 	"github.com/temporalio/features/harness/go/history"
 	"github.com/temporalio/features/sdkbuild"
 	"github.com/urfave/cli/v2"
+	enumspb "go.temporal.io/api/enums/v1"
 	namespacepb "go.temporal.io/api/namespace/v1"
 	nexuspb "go.temporal.io/api/nexus/v1"
 	"go.temporal.io/api/operatorservice/v1"
@@ -31,7 +32,9 @@ import (
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/log"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"gopkg.in/yaml.v3"
 )
@@ -171,6 +174,7 @@ type runBatch struct {
 	Capabilities     map[string]bool
 	CapabilitiesJSON string
 	ExpectsProxy     bool
+	NoFeatureFilter  bool
 }
 
 // NewRunner creates a new runner for the given config.
@@ -396,6 +400,7 @@ func (r *Runner) runFeatures(ctx context.Context, features []*RunFeature, patter
 		if i > 0 {
 			fmt.Println()
 		}
+		batch.NoFeatureFilter = len(patterns) == 0
 		if err := r.runBatch(ctx, batch); err != nil {
 			return err
 		}
@@ -403,9 +408,9 @@ func (r *Runner) runFeatures(ctx context.Context, features []*RunFeature, patter
 	return nil
 }
 
-// filterFeaturesForExternalServer removes implicit runVariants when running
-// against an external server. Variants require per-run dynamic config changes,
-// but external servers are already configured outside this runner.
+// filterFeaturesForExternalServer removes runVariants from unfiltered external
+// runs. Variants require per-run dynamic config changes, but external servers
+// are already configured outside this runner.
 func (r *Runner) filterFeaturesForExternalServer(features []*RunFeature, patterns []string) []*RunFeature {
 	if r.config.Server == "" || len(patterns) > 0 {
 		return features
@@ -435,15 +440,17 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 	fmt.Printf("Running feature batch variant=%s features=%s dynamicConfigOverrides=%s\n",
 		label, strings.Join(featureSummaryNames(batch.Run.Features), ","), formatMap(batch.DynamicConfig))
 
+	searchAttributes := batchSearchAttributes(batch.Run.Features)
 	if config.Server == "" {
 		dynamicConfigArgs, err := r.dynamicConfigArgs(batch.DynamicConfig)
 		if err != nil {
 			return err
 		}
 		server, err := testsuite.StartDevServer(ctx, testsuite.DevServerOptions{
-			LogLevel:      "error",
-			ClientOptions: &client.Options{Namespace: config.Namespace},
-			ExtraArgs:     dynamicConfigArgs,
+			LogLevel:         "error",
+			ClientOptions:    &client.Options{Namespace: config.Namespace},
+			SearchAttributes: searchAttributes,
+			ExtraArgs:        dynamicConfigArgs,
 		})
 		if err != nil {
 			return fmt.Errorf("failed starting devserver: %w", err)
@@ -459,6 +466,15 @@ func (r *Runner) runBatch(ctx context.Context, batch runBatch) error {
 			config.Server, config.Namespace, config.ClientCertPath, config.ClientKeyPath, config.CACertPath, config.TLSServerName)
 		if err != nil {
 			return err
+		}
+		if searchAttributes.Size() != 0 {
+			checkErr := r.checkSearchAttributes(ctx, config, searchAttributes)
+			if err := r.filterFeaturesForSearchAttributes(batch, checkErr); err != nil {
+				return err
+			}
+			if len(batch.Run.Features) == 0 {
+				return nil
+			}
 		}
 	}
 	if err := r.assertNamespaceCapabilities(ctx, config, batch.Capabilities); err != nil {
@@ -870,6 +886,108 @@ func (r *Runner) summaryServer(l net.Listener, out chan<- Summary) {
 func rootDir() string {
 	_, currFile, _, _ := runtime.Caller(0)
 	return filepath.Dir(filepath.Dir(currFile))
+}
+
+func batchSearchAttributes(features []cmd.RunFeature) temporal.SearchAttributes {
+	for _, feature := range features {
+		if requiresSearchAttributes(feature.Dir) {
+			return temporal.NewSearchAttributes(
+				temporal.NewSearchAttributeKeyKeyword("FeaturesKeyword").ValueSet(""),
+				temporal.NewSearchAttributeKeyInt64("FeaturesInt").ValueSet(0),
+			)
+		}
+	}
+	return temporal.SearchAttributes{}
+}
+
+func requiresSearchAttributes(dir string) bool {
+	return strings.HasPrefix(dir, "search_attributes/")
+}
+
+type searchAttributeSchemaError struct {
+	namespace string
+	missing   []string
+}
+
+func (e *searchAttributeSchemaError) Error() string {
+	return fmt.Sprintf("namespace %q: register required search attributes with these types: %s", e.namespace, strings.Join(e.missing, ", "))
+}
+
+type searchAttributeLookupError struct {
+	namespace string
+	cause     error
+}
+
+func (e *searchAttributeLookupError) Error() string {
+	return fmt.Sprintf("failed listing search attributes in namespace %q: %v", e.namespace, e.cause)
+}
+
+func (e *searchAttributeLookupError) Unwrap() error { return e.cause }
+
+func (r *Runner) filterFeaturesForSearchAttributes(batch runBatch, checkErr error) error {
+	if !batch.NoFeatureFilter || checkErr == nil {
+		return checkErr
+	}
+	reason := checkErr.Error()
+	var schemaErr *searchAttributeSchemaError
+	if !errors.As(checkErr, &schemaErr) {
+		var lookupErr *searchAttributeLookupError
+		if !errors.As(checkErr, &lookupErr) {
+			return checkErr
+		}
+		code := serviceerror.ToStatus(lookupErr.cause).Code()
+		if code != codes.PermissionDenied && code != codes.Unimplemented {
+			return checkErr
+		}
+		reason = fmt.Sprintf("%s: %s", code, reason)
+	}
+	kept := batch.Run.Features[:0]
+	for _, feature := range batch.Run.Features {
+		if requiresSearchAttributes(feature.Dir) {
+			r.log.Warn("Skipping feature for external server run", "Feature", feature.Dir, "Reason", reason)
+		} else {
+			kept = append(kept, feature)
+		}
+	}
+	batch.Run.Features = kept
+	return nil
+}
+
+func (r *Runner) checkSearchAttributes(ctx context.Context, config RunConfig, required temporal.SearchAttributes) error {
+	tlsCfg, err := harness.LoadTLSConfig(config.ClientCertPath, config.ClientKeyPath, config.CACertPath, config.TLSServerName)
+	if err != nil {
+		return fmt.Errorf("failed to load search attribute check TLS config: %w", err)
+	}
+	opts := client.Options{HostPort: config.Server, Namespace: config.Namespace, Logger: r.log}
+	opts.ConnectionOptions.TLS = tlsCfg
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cl, err := client.DialContext(ctx, opts)
+	if err != nil {
+		return fmt.Errorf("failed creating client for search attribute check: %w", err)
+	}
+	defer cl.Close()
+	res, err := cl.OperatorService().ListSearchAttributes(ctx, &operatorservice.ListSearchAttributesRequest{
+		Namespace: config.Namespace,
+	})
+	if err != nil {
+		return &searchAttributeLookupError{namespace: config.Namespace, cause: err}
+	}
+	return validateSearchAttributes(config.Namespace, required, res.GetCustomAttributes())
+}
+
+func validateSearchAttributes(namespace string, required temporal.SearchAttributes, actual map[string]enumspb.IndexedValueType) error {
+	var missing []string
+	for key := range required.GetUntypedValues() {
+		if actual[key.GetName()] != key.GetValueType() {
+			missing = append(missing, fmt.Sprintf("%s (%s)", key.GetName(), key.GetValueType()))
+		}
+	}
+	sort.Strings(missing)
+	if len(missing) > 0 {
+		return &searchAttributeSchemaError{namespace: namespace, missing: missing}
+	}
+	return nil
 }
 
 // createNexusEndpoints creates an endpoint for Nexus features and features that request one.

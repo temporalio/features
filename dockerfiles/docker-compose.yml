@@ -134,8 +134,14 @@ services:
          sleep 5;
        done &&
        echo 'Server is healthy, creating default namespace...' &&
-       temporal operator namespace describe -n default --address $$TEMPORAL_ADDRESS || temporal operator namespace create -n default --address $$TEMPORAL_ADDRESS &&
-       echo 'Default namespace created'"
+       (temporal operator namespace describe -n default --address $$TEMPORAL_ADDRESS || temporal operator namespace create -n default --address $$TEMPORAL_ADDRESS) &&
+       for attribute in FeaturesKeyword:Keyword FeaturesInt:Int; do
+         name=$${attribute%:*};
+         type=$${attribute#*:};
+         if ! temporal operator search-attribute list -n default --address $$TEMPORAL_ADDRESS --output json | grep -q $$name; then
+           temporal operator search-attribute create -n default --address $$TEMPORAL_ADDRESS --name $$name --type $$type || exit 1;
+         fi;
+       done"
 
   features-tests-go:
     image: temporaliotest/features:go

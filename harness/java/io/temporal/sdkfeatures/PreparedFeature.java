@@ -60,6 +60,8 @@ public class PreparedFeature {
           schedule.duplicate_error.feature.Impl.class,
           schedule.pause.feature.Impl.class,
           schedule.trigger.feature.Impl.class,
+          search_attributes.set.feature.Impl.class,
+          search_attributes.upsert.feature.Impl.class,
           serialization_context.activity_payloads.feature.Impl.class,
           serialization_context.async_activity_completion.feature.Impl.class,
           serialization_context.child_workflow_payloads.feature.Impl.class,

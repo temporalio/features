@@ -18,6 +18,7 @@ const (
 	updateName   = "add"
 	updateID     = "test-update"
 	rejectedID   = "rejected-on-original"
+	followUpID   = "follow-up"
 	invalidDelta = "invalid delta"
 	waitTimeout  = 10 * time.Second
 )
@@ -105,7 +106,7 @@ func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error)
 			r.Require.ErrorAs(handle.Get(ctx, nil), &failure)
 			r.Require.Equal("InvalidDelta", failure.Type())
 		}
-		checkHistory(ctx, r, original, nil, 0, stage == client.WorkflowUpdateStageCompleted, false)
+		checkHistory(ctx, r, original, nil, 0, stage == client.WorkflowUpdateStageCompleted, false, false)
 
 		var excludes []enumspb.ResetReapplyExcludeType
 		if scenario.reject {
@@ -123,30 +124,36 @@ func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error)
 		r.Require.NotEqual(original.GetRunID(), reset.GetRunId())
 		resetRun = r.Client.GetWorkflow(ctx, original.GetID(), reset.GetRunId())
 
+		expected := 0
+		followUp := !scenario.reject && !scenario.blocked
 		if !scenario.reject {
 			_, err := r.WaitForEvent(ctx, resetRun, func(e *historypb.HistoryEvent) bool {
 				return e.GetWorkflowExecutionUpdateAcceptedEventAttributes().GetProtocolInstanceId() == updateID
 			}, waitTimeout)
 			r.Require.NoError(err)
 			if scenario.blocked {
-				checkHistory(ctx, r, resetRun, original, boundary.GetEventId(), false, false)
+				checkHistory(ctx, r, resetRun, original, boundary.GetEventId(), false, false, false)
 				r.Require.NoError(r.Client.SignalWorkflow(ctx, resetRun.GetID(), resetRun.GetRunID(), "release", nil))
 			}
 			handle := r.Client.GetWorkflowUpdateHandle(client.GetWorkflowUpdateHandleOptions{
 				WorkflowID: resetRun.GetID(), RunID: resetRun.GetRunID(), UpdateID: updateID,
 			})
 			checkUpdateResult(ctx, r, handle, scenario.delta)
+			expected = scenario.delta
+		}
+		if followUp {
+			const followUpDelta = 5
+			handle, err := startUpdate(ctx, r, resetRun, followUpID, client.WorkflowUpdateStageCompleted, followUpDelta, false)
+			r.Require.NoError(err)
+			expected += followUpDelta
+			checkUpdateResult(ctx, r, handle, expected)
 		}
 
 		r.Require.NoError(r.Client.SignalWorkflow(ctx, resetRun.GetID(), resetRun.GetRunID(), "finish", nil))
 		var result int
 		r.Require.NoError(resetRun.Get(ctx, &result))
-		expected := scenario.delta
-		if scenario.reject {
-			expected = 0
-		}
 		r.Require.Equal(expected, result)
-		checkHistory(ctx, r, resetRun, original, boundary.GetEventId(), !scenario.reject, scenario.reject)
+		checkHistory(ctx, r, resetRun, original, boundary.GetEventId(), !scenario.reject, scenario.reject, followUp)
 	}
 	return resetRun, nil
 }
@@ -164,9 +171,10 @@ func checkUpdateResult(ctx context.Context, r *harness.Runner, handle client.Wor
 	r.Require.Equal(expected, result)
 }
 
-func checkHistory(ctx context.Context, r *harness.Runner, run, original client.WorkflowRun, boundary int64, completed, rejected bool) {
+func checkHistory(ctx context.Context, r *harness.Runner, run, original client.WorkflowRun, boundary int64, completed, rejected, followUp bool) {
 	iter := r.Client.GetWorkflowHistory(ctx, run.GetID(), run.GetRunID(), false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
 	var reset, admitted, accepted, completion int64
+	var followUpAccepted, followUpCompleted int64
 	for iter.HasNext() {
 		e, err := iter.Next()
 		r.Require.NoError(err)
@@ -185,10 +193,21 @@ func checkHistory(ctx context.Context, r *harness.Runner, run, original client.W
 			r.Require.Zero(admitted)
 			admitted = e.GetEventId()
 		case enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED:
+			if e.GetWorkflowExecutionUpdateAcceptedEventAttributes().GetProtocolInstanceId() == followUpID {
+				r.Require.True(followUp)
+				r.Require.Zero(followUpAccepted)
+				followUpAccepted = e.GetEventId()
+				continue
+			}
 			r.Require.Equal(updateID, e.GetWorkflowExecutionUpdateAcceptedEventAttributes().GetProtocolInstanceId())
 			r.Require.Zero(accepted)
 			accepted = e.GetEventId()
 		case enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED:
+			if followUpAccepted != 0 && e.GetWorkflowExecutionUpdateCompletedEventAttributes().GetAcceptedEventId() == followUpAccepted {
+				r.Require.Zero(followUpCompleted)
+				followUpCompleted = e.GetEventId()
+				continue
+			}
 			r.Require.Equal(accepted, e.GetWorkflowExecutionUpdateCompletedEventAttributes().GetAcceptedEventId())
 			r.Require.Zero(completion)
 			completion = e.GetEventId()
@@ -211,5 +230,9 @@ func checkHistory(ctx context.Context, r *harness.Runner, run, original client.W
 		r.Require.Greater(completion, accepted)
 	} else {
 		r.Require.Zero(completion)
+	}
+	if followUp {
+		r.Require.Greater(followUpAccepted, completion)
+		r.Require.Greater(followUpCompleted, followUpAccepted)
 	}
 }

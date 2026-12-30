@@ -21,6 +21,7 @@ use temporalio_sdk::{
 
 const UPDATE: &str = "test-update";
 const REJECTED: &str = "rejected-on-original";
+const FOLLOW_UP: &str = "follow-up";
 
 #[workflow]
 #[derive(Default)]
@@ -170,7 +171,7 @@ impl Feature for AcrossReset {
                         "expected original validator failure, got {outcome:?}"
                     );
                 }
-                check_history(&original, None, !blocked, false).await?;
+                check_history(&original, None, !blocked, false, false).await?;
 
                 let reset = ctx
                     .client
@@ -198,6 +199,8 @@ impl Feature for AcrossReset {
                     .into_inner();
                 ensure!(!reset.run_id.is_empty() && reset.run_id != original_id);
                 let reset = pinned_handle(ctx, &workflow_id, &reset.run_id);
+                let follow_up = !reject && !blocked;
+                let mut expected = if reject { 0 } else { delta };
                 if !reject {
                     wait_for_event(&reset, |e| {
                         matches!(
@@ -208,7 +211,8 @@ impl Feature for AcrossReset {
                     })
                     .await?;
                     if blocked {
-                        check_history(&reset, Some((boundary, original_id)), false, false).await?;
+                        check_history(&reset, Some((boundary, original_id)), false, false, false)
+                            .await?;
                         reset
                             .signal(Workflow::release, (), Default::default())
                             .await?;
@@ -219,6 +223,21 @@ impl Feature for AcrossReset {
                             .get_result(RpcOptions::default())
                             .await?
                             == delta
+                    );
+                }
+                if follow_up {
+                    expected += 5;
+                    ensure!(
+                        reset
+                            .execute_update(
+                                Workflow::add,
+                                (5, false),
+                                temporalio_client::WorkflowExecuteUpdateOptions::builder()
+                                    .update_id(FOLLOW_UP.to_owned())
+                                    .build(),
+                            )
+                            .await?
+                            == expected
                     );
                 }
                 reset
@@ -232,9 +251,16 @@ impl Feature for AcrossReset {
                                 .build()
                         )
                         .await?
-                        == if reject { 0 } else { delta }
+                        == expected
                 );
-                check_history(&reset, Some((boundary, original_id)), !reject, reject).await?;
+                check_history(
+                    &reset,
+                    Some((boundary, original_id)),
+                    !reject,
+                    reject,
+                    follow_up,
+                )
+                .await?;
             }
             Ok(FeatureOutcome::Passed)
         })
@@ -281,8 +307,10 @@ async fn check_history(
     boundary: Option<(i64, &str)>,
     completed: bool,
     rejected: bool,
+    follow_up: bool,
 ) -> Result<()> {
     let (mut reset, mut admitted, mut accepted, mut completion) = (0, 0, 0, 0);
+    let (mut follow_up_accepted, mut follow_up_completed) = (0, 0);
     for event in handle
         .fetch_history(Default::default())
         .into_events()
@@ -312,10 +340,20 @@ async fn check_history(
                 admitted = id;
             }
             Some(Attributes::WorkflowExecutionUpdateAcceptedEventAttributes(a)) => {
+                if a.protocol_instance_id == FOLLOW_UP {
+                    ensure!(follow_up && follow_up_accepted == 0);
+                    follow_up_accepted = id;
+                    continue;
+                }
                 ensure!(a.protocol_instance_id == UPDATE && accepted == 0);
                 accepted = id;
             }
             Some(Attributes::WorkflowExecutionUpdateCompletedEventAttributes(a)) => {
+                if follow_up_accepted != 0 && a.accepted_event_id == follow_up_accepted {
+                    ensure!(follow_up_completed == 0);
+                    follow_up_completed = id;
+                    continue;
+                }
                 ensure!(a.accepted_event_id == accepted && completion == 0);
                 completion = id;
             }
@@ -346,6 +384,9 @@ async fn check_history(
         },
         "unexpected completion history"
     );
+    if follow_up {
+        ensure!(completion < follow_up_accepted && follow_up_accepted < follow_up_completed);
+    }
     Ok(())
 }
 

@@ -22,6 +22,7 @@ from harness.python.feature import Runner, register_feature
 
 UPDATE_ID = "test-update"
 REJECTED_ID = "rejected-on-original"
+FOLLOW_UP_ID = "follow-up"
 
 
 @workflow.defn
@@ -131,6 +132,8 @@ async def check_result(runner: Runner, first: WorkflowHandle) -> None:
         assert reset.run_id and reset.run_id != original_id
         handle = runner.client.get_workflow_handle(started.id, run_id=reset.run_id)
         marker = (boundary, original_id, reset.run_id)
+        follow_up = not reject and not blocked
+        expected = 0 if reject else delta
         if not reject:
             await wait_for_event(
                 handle,
@@ -145,10 +148,22 @@ async def check_result(runner: Runner, first: WorkflowHandle) -> None:
                 )
                 await handle.signal(Workflow.release)
             assert await handle.get_update_handle(UPDATE_ID).result() == delta
+        if follow_up:
+            expected += 5
+            assert (
+                await handle.execute_update(
+                    Workflow.add, args=[5, False], id=FOLLOW_UP_ID
+                )
+                == expected
+            )
         await handle.signal(Workflow.finish)
-        assert await handle.result(follow_runs=False) == (0 if reject else delta)
+        assert await handle.result(follow_runs=False) == expected
         await check_history(
-            handle, completed=not reject, rejected=reject, marker=marker
+            handle,
+            completed=not reject,
+            rejected=reject,
+            marker=marker,
+            follow_up=follow_up,
         )
 
 
@@ -169,8 +184,10 @@ async def check_history(
     completed: bool,
     rejected: bool,
     marker: tuple[int, str, str] | None = None,
+    follow_up: bool = False,
 ) -> None:
     reset = admitted = accepted = completion = 0
+    follow_up_accepted = follow_up_completed = 0
     async for event in handle.fetch_history_events():
         event_id = event.event_id
         if marker and event_id == marker[0]:
@@ -192,17 +209,21 @@ async def check_history(
             assert admitted == 0
             admitted = event_id
         if event.HasField("workflow_execution_update_accepted_event_attributes"):
-            assert (
-                event.workflow_execution_update_accepted_event_attributes.protocol_instance_id
-                == UPDATE_ID
-            )
+            update_id = event.workflow_execution_update_accepted_event_attributes.protocol_instance_id
+            if update_id == FOLLOW_UP_ID:
+                assert follow_up and follow_up_accepted == 0
+                follow_up_accepted = event_id
+                continue
+            assert update_id == UPDATE_ID
             assert accepted == 0
             accepted = event_id
         if event.HasField("workflow_execution_update_completed_event_attributes"):
-            assert (
-                event.workflow_execution_update_completed_event_attributes.accepted_event_id
-                == accepted
-            )
+            accepted_id = event.workflow_execution_update_completed_event_attributes.accepted_event_id
+            if follow_up_accepted and accepted_id == follow_up_accepted:
+                assert follow_up_completed == 0
+                follow_up_completed = event_id
+                continue
+            assert accepted_id == accepted
             assert completion == 0
             completion = event_id
         assert not event.HasField("workflow_execution_update_rejected_event_attributes")
@@ -218,6 +239,8 @@ async def check_history(
     assert completion > accepted if completed else completion == 0, (
         "Unexpected completion history"
     )
+    if follow_up:
+        assert completion < follow_up_accepted < follow_up_completed
 
 
 register_feature(workflows=[Workflow], check_result=check_result)

@@ -83,6 +83,7 @@ class FeatureChecker
 {
     private const UPDATE = 'test-update';
     private const REJECTED = 'rejected-on-original';
+    private const FOLLOW_UP = 'follow-up';
 
     #[Check]
     public function check(WorkflowClientInterface $client, State $state, Feature $feature): void
@@ -136,6 +137,8 @@ class FeatureChecker
             Assert::notSame($runId, $original->getRunID());
             $resetStub = $client->newUntypedRunningWorkflowStub($original->getID(), $runId);
             $reset = $resetStub->getExecution();
+            $followUp = !$reject && !$blocked;
+            $expected = $reject ? 0 : $delta;
 
             if (!$reject) {
                 $this->waitForEvent($client, $reset, static fn($e): bool =>
@@ -146,9 +149,18 @@ class FeatureChecker
                 }
                 Assert::same($resetStub->getUpdateHandle(self::UPDATE)->getResult(10), $delta);
             }
+            if ($followUp) {
+                $expected += 5;
+                $update = $resetStub->startUpdate(
+                    UpdateOptions::new('add', LifecycleStage::StageCompleted)->withUpdateId(self::FOLLOW_UP),
+                    5,
+                    false,
+                );
+                Assert::same($update->getResult(10), $expected);
+            }
             $resetStub->signal('finish');
-            Assert::same($resetStub->getResult(null, 10), $reject ? 0 : $delta);
-            $this->checkHistory($client, $reset, !$reject, $reject, $boundary, $original->getRunID());
+            Assert::same($resetStub->getResult(null, 10), $expected);
+            $this->checkHistory($client, $reset, !$reject, $reject, $boundary, $original->getRunID(), $followUp);
         }
     }
 
@@ -173,8 +185,10 @@ class FeatureChecker
         bool $rejected,
         int $boundary = 0,
         ?string $originalRunId = null,
+        bool $followUp = false,
     ): void {
         $reset = $admitted = $accepted = $completion = 0;
+        $followUpAccepted = $followUpCompleted = 0;
         foreach ($client->getWorkflowHistory($execution) as $event) {
             $id = (int) $event->getEventId();
             if ($id === $boundary) {
@@ -191,11 +205,22 @@ class FeatureChecker
                 $admitted = $id;
             }
             if ($a = $event->getWorkflowExecutionUpdateAcceptedEventAttributes()) {
+                if ($a->getProtocolInstanceId() === self::FOLLOW_UP) {
+                    Assert::true($followUp);
+                    Assert::same($followUpAccepted, 0);
+                    $followUpAccepted = $id;
+                    continue;
+                }
                 Assert::same($a->getProtocolInstanceId(), self::UPDATE);
                 Assert::same($accepted, 0);
                 $accepted = $id;
             }
             if ($a = $event->getWorkflowExecutionUpdateCompletedEventAttributes()) {
+                if ($followUpAccepted !== 0 && (int) $a->getAcceptedEventId() === $followUpAccepted) {
+                    Assert::same($followUpCompleted, 0);
+                    $followUpCompleted = $id;
+                    continue;
+                }
                 Assert::same((int) $a->getAcceptedEventId(), $accepted);
                 Assert::same($completion, 0);
                 $completion = $id;
@@ -206,5 +231,9 @@ class FeatureChecker
         $boundary === 0 ? Assert::same($admitted, 0) : Assert::greaterThan($admitted, $reset);
         $rejected ? Assert::same($accepted, 0) : Assert::greaterThan($accepted, $admitted);
         $completed ? Assert::greaterThan($completion, $accepted) : Assert::same($completion, 0);
+        if ($followUp) {
+            Assert::greaterThan($followUpAccepted, $completion);
+            Assert::greaterThan($followUpCompleted, $followUpAccepted);
+        }
     }
 }

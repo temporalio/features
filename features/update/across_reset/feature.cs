@@ -15,6 +15,7 @@ class Feature : IFeature
 {
     private const string UpdateId = "test-update";
     private const string RejectedId = "rejected-on-original";
+    private const string FollowUpId = "follow-up";
 
     [Workflow]
     class MyWorkflow
@@ -136,6 +137,8 @@ class Feature : IFeature
             var handle = runner.Client.GetWorkflowHandle<MyWorkflow, int>(original.Id, reset.RunId);
             resetHandle = handle;
             var marker = (boundary, originalId, reset.RunId);
+            var followUp = !reject && !blocked;
+            var expected = reject ? 0 : delta;
             if (!reject)
             {
                 await WaitForEventAsync(handle,
@@ -147,9 +150,15 @@ class Feature : IFeature
                 }
                 Assert.Equal(delta, await handle.GetUpdateHandle<int>(UpdateId).GetResultAsync());
             }
+            if (followUp)
+            {
+                expected += 5;
+                Assert.Equal(expected, await handle.ExecuteUpdateAsync(
+                    wf => wf.AddAsync(5, false), new(FollowUpId)));
+            }
             await handle.SignalAsync(wf => wf.FinishAsync());
-            Assert.Equal(reject ? 0 : delta, await handle.GetResultAsync(followRuns: false));
-            await CheckHistoryAsync(handle, completed: !reject, rejected: reject, marker);
+            Assert.Equal(expected, await handle.GetResultAsync(followRuns: false));
+            await CheckHistoryAsync(handle, completed: !reject, rejected: reject, marker, followUp);
         }
         return resetHandle;
     }
@@ -172,9 +181,11 @@ class Feature : IFeature
         WorkflowHandle handle,
         bool completed,
         bool rejected,
-        (long Boundary, string OriginalId, string ResetId)? marker = null)
+        (long Boundary, string OriginalId, string ResetId)? marker = null,
+        bool followUp = false)
     {
         long reset = 0, admitted = 0, accepted = 0, completion = 0;
+        long followUpAccepted = 0, followUpCompleted = 0;
         foreach (var evt in (await handle.FetchHistoryAsync()).Events)
         {
             if (marker is { } m && evt.EventId == m.Boundary)
@@ -195,12 +206,25 @@ class Feature : IFeature
             }
             if (evt.WorkflowExecutionUpdateAcceptedEventAttributes is { } acceptance)
             {
+                if (acceptance.ProtocolInstanceId == FollowUpId)
+                {
+                    Assert.True(followUp);
+                    Assert.Equal(0, followUpAccepted);
+                    followUpAccepted = evt.EventId;
+                    continue;
+                }
                 Assert.Equal(UpdateId, acceptance.ProtocolInstanceId);
                 Assert.Equal(0, accepted);
                 accepted = evt.EventId;
             }
             if (evt.WorkflowExecutionUpdateCompletedEventAttributes is { } outcome)
             {
+                if (followUpAccepted != 0 && outcome.AcceptedEventId == followUpAccepted)
+                {
+                    Assert.Equal(0, followUpCompleted);
+                    followUpCompleted = evt.EventId;
+                    continue;
+                }
                 Assert.Equal(accepted, outcome.AcceptedEventId);
                 Assert.Equal(0, completion);
                 completion = evt.EventId;
@@ -211,5 +235,9 @@ class Feature : IFeature
         Assert.True(marker == null ? admitted == 0 : admitted > reset, "Unexpected admission history");
         Assert.True(rejected ? accepted == 0 : accepted > admitted, "Unexpected acceptance history");
         Assert.True(completed ? completion > accepted : completion == 0, "Unexpected completion history");
+        if (followUp)
+        {
+            Assert.True(followUpAccepted > completion && followUpCompleted > followUpAccepted);
+        }
     }
 }

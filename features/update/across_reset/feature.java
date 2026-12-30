@@ -41,6 +41,7 @@ public interface feature extends Feature {
   class Impl implements feature {
     private static final String UPDATE = "test-update";
     private static final String REJECTED = "rejected-on-original";
+    private static final String FOLLOW_UP = "follow-up";
 
     private int count;
     private boolean enabled;
@@ -115,7 +116,7 @@ public interface feature extends Feature {
               "InvalidDelta",
               Assertions.assertInstanceOf(ApplicationFailure.class, error.getCause()).getType());
         }
-        checkHistory(runner, original, null, 0, !blocked, false);
+        checkHistory(runner, original, null, 0, !blocked, false, false);
 
         var request =
             ResetWorkflowExecutionRequest.newBuilder()
@@ -135,6 +136,8 @@ public interface feature extends Feature {
         resetRun =
             new Run(original.method, original.execution.toBuilder().setRunId(resetId).build());
         var resetStub = runner.client.newUntypedWorkflowStub(resetRun.execution, Optional.empty());
+        boolean followUp = !reject && !blocked;
+        int expected = reject ? 0 : delta;
         if (!reject) {
           waitForEvent(
               runner,
@@ -144,17 +147,24 @@ public interface feature extends Feature {
                       e.getWorkflowExecutionUpdateAcceptedEventAttributes()
                           .getProtocolInstanceId()));
           if (blocked) {
-            checkHistory(runner, resetRun, originalId, boundary, false, false);
+            checkHistory(runner, resetRun, originalId, boundary, false, false, false);
             resetStub.signal("release");
           }
           Assertions.assertEquals(
               delta,
               resetStub.getUpdateHandle(UPDATE, Integer.class).getResult(10, TimeUnit.SECONDS));
         }
+        if (followUp) {
+          expected += 5;
+          Assertions.assertEquals(
+              expected,
+              resetStub
+                  .startUpdate(updateOptions(FOLLOW_UP, false), 5, false)
+                  .getResult(10, TimeUnit.SECONDS));
+        }
         resetStub.signal("finish");
-        Assertions.assertEquals(
-            reject ? 0 : delta, resetStub.getResult(10, TimeUnit.SECONDS, Integer.class));
-        checkHistory(runner, resetRun, originalId, boundary, !reject, reject);
+        Assertions.assertEquals(expected, resetStub.getResult(10, TimeUnit.SECONDS, Integer.class));
+        checkHistory(runner, resetRun, originalId, boundary, !reject, reject, followUp);
       }
       return resetRun;
     }
@@ -191,11 +201,14 @@ public interface feature extends Feature {
         String originalId,
         long boundary,
         boolean completed,
-        boolean rejected) {
+        boolean rejected,
+        boolean followUp) {
       long reset = 0;
       long admitted = 0;
       long accepted = 0;
       long completion = 0;
+      long followUpAccepted = 0;
+      long followUpCompleted = 0;
       for (var event :
           runner
               .client
@@ -222,16 +235,27 @@ public interface feature extends Feature {
             admitted = id;
             break;
           case EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED:
-            Assertions.assertEquals(
-                UPDATE,
-                event.getWorkflowExecutionUpdateAcceptedEventAttributes().getProtocolInstanceId());
+            var updateId =
+                event.getWorkflowExecutionUpdateAcceptedEventAttributes().getProtocolInstanceId();
+            if (FOLLOW_UP.equals(updateId)) {
+              Assertions.assertTrue(followUp);
+              Assertions.assertEquals(0, followUpAccepted);
+              followUpAccepted = id;
+              break;
+            }
+            Assertions.assertEquals(UPDATE, updateId);
             Assertions.assertEquals(0, accepted);
             accepted = id;
             break;
           case EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED:
-            Assertions.assertEquals(
-                accepted,
-                event.getWorkflowExecutionUpdateCompletedEventAttributes().getAcceptedEventId());
+            long acceptedId =
+                event.getWorkflowExecutionUpdateCompletedEventAttributes().getAcceptedEventId();
+            if (followUpAccepted != 0 && acceptedId == followUpAccepted) {
+              Assertions.assertEquals(0, followUpCompleted);
+              followUpCompleted = id;
+              break;
+            }
+            Assertions.assertEquals(accepted, acceptedId);
             Assertions.assertEquals(0, completion);
             completion = id;
             break;
@@ -249,6 +273,10 @@ public interface feature extends Feature {
           rejected ? accepted == 0 : accepted > admitted, "Unexpected acceptance history");
       Assertions.assertTrue(
           completed ? completion > accepted : completion == 0, "Unexpected completion history");
+      if (followUp) {
+        Assertions.assertTrue(
+            followUpAccepted > completion && followUpCompleted > followUpAccepted);
+      }
     }
   }
 }

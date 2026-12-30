@@ -12,6 +12,7 @@ const release = wf.defineSignal('release');
 const finish = wf.defineSignal('finish');
 const updateId = 'test-update';
 const rejectedId = 'rejected-on-original';
+const followUpId = 'follow-up';
 
 type HistoryEvent = temporal.api.history.v1.IHistoryEvent;
 type Handle = WorkflowHandle<typeof workflow>;
@@ -94,6 +95,8 @@ export const feature = new Feature({
       assert.notEqual(reset.runId, originalId);
       const handle = runner.client.workflow.getHandle<typeof workflow>(workflowId, reset.runId, { followRuns: false });
       const marker = { boundary: Number(boundary), originalId, resetId: reset.runId };
+      const followUp = !reject && !blocked;
+      let expected = reject ? 0 : delta;
       if (!reject) {
         await waitForEvent(
           handle,
@@ -105,9 +108,13 @@ export const feature = new Feature({
         }
         assert.equal(await handle.getUpdateHandle<number>(updateId).result(), delta);
       }
+      if (followUp) {
+        expected += 5;
+        assert.equal(await handle.executeUpdate(add, { args: [5, false], updateId: followUpId }), expected);
+      }
       await handle.signal(finish);
-      assert.equal(await handle.result(), reject ? 0 : delta);
-      await checkHistory(handle, !reject, reject, marker);
+      assert.equal(await handle.result(), expected);
+      await checkHistory(handle, !reject, reject, marker, followUp);
     }
   },
 });
@@ -134,11 +141,14 @@ async function checkHistory(
   completed: boolean,
   rejected: boolean,
   marker?: { boundary: number; originalId: string; resetId: string },
+  followUp = false,
 ): Promise<void> {
   let reset = 0;
   let admitted = 0;
   let accepted = 0;
   let completion = 0;
+  let followUpAccepted = 0;
+  let followUpCompleted = 0;
   for (const event of (await handle.fetchHistory()).events ?? []) {
     const id = Number(event.eventId);
     if (marker && id === marker.boundary) {
@@ -160,12 +170,23 @@ async function checkHistory(
     }
     const acceptance = event.workflowExecutionUpdateAcceptedEventAttributes;
     if (acceptance) {
+      if (acceptance.protocolInstanceId === followUpId) {
+        assert.ok(followUp);
+        assert.equal(followUpAccepted, 0);
+        followUpAccepted = id;
+        continue;
+      }
       assert.equal(acceptance.protocolInstanceId, updateId);
       assert.equal(accepted, 0);
       accepted = id;
     }
     const outcome = event.workflowExecutionUpdateCompletedEventAttributes;
     if (outcome) {
+      if (followUpAccepted && Number(outcome.acceptedEventId) === followUpAccepted) {
+        assert.equal(followUpCompleted, 0);
+        followUpCompleted = id;
+        continue;
+      }
       assert.equal(Number(outcome.acceptedEventId), accepted);
       assert.equal(completion, 0);
       completion = id;
@@ -176,4 +197,7 @@ async function checkHistory(
   assert.ok(marker ? admitted > reset : admitted === 0, 'unexpected admission history');
   assert.ok(rejected ? accepted === 0 : accepted > admitted, 'unexpected acceptance history');
   assert.ok(completed ? completion > accepted : completion === 0, 'unexpected completion history');
+  if (followUp) {
+    assert.ok(followUpAccepted > completion && followUpCompleted > followUpAccepted);
+  }
 }

@@ -1,6 +1,6 @@
 plugins {
     id 'java'
-    id 'com.diffplug.spotless' version '6.18.0'
+    id 'com.diffplug.spotless' version '7.2.1'
 }
 
 group 'io.temporal'
@@ -27,6 +27,13 @@ spotless {
 
 
 dependencies {
+    implementation platform('com.fasterxml.jackson:jackson-bom:2.18.11')
+    implementation platform('io.opentelemetry:opentelemetry-bom:1.67.0')
+
+    constraints {
+        implementation 'net.minidev:json-smart:2.5.2'
+    }
+
     implementation 'ch.qos.logback:logback-classic:1.6.10'
     implementation 'com.google.guava:guava:31.0.1-jre'
     implementation 'com.google.code.gson:gson:2.8.9'
@@ -34,8 +41,8 @@ dependencies {
     implementation 'info.picocli:picocli:4.6.2'
     implementation 'io.temporal:temporal-sdk:latest.release'
     implementation 'io.temporal:temporal-opentracing:latest.release'
-    implementation 'io.opentelemetry:opentelemetry-sdk:1.49.0'
-    implementation 'io.opentelemetry:opentelemetry-opentracing-shim:1.49.0'
+    implementation 'io.opentelemetry:opentelemetry-sdk'
+    implementation 'io.opentelemetry:opentelemetry-opentracing-shim'
     implementation 'org.junit.jupiter:junit-jupiter-api:5.8.1'
     implementation 'org.reflections:reflections:0.10.2'
 }

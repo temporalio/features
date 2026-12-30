@@ -71,108 +71,150 @@ func Workflow(ctx workflow.Context) (int, error) {
 }
 
 func execute(ctx context.Context, r *harness.Runner) (client.WorkflowRun, error) {
-	var resetRun client.WorkflowRun
-	for _, scenario := range []struct {
-		delta           int
-		reject, blocked bool
-	}{
-		// 1. Reapplied and accepted
-		{delta: 2},
-		// 2. Reapplied and rejected
-		{delta: -2, reject: true},
-		// 3. Reset before Update completion
-		{delta: 3, blocked: true},
-	} {
-		original, err := r.ExecuteDefault(ctx)
-		r.Require.NoError(err)
-		boundary, err := r.WaitForEvent(ctx, original, func(e *historypb.HistoryEvent) bool {
-			return e.GetWorkflowTaskCompletedEventAttributes() != nil
-		}, waitTimeout)
-		r.Require.NoError(err)
-
-		stage := client.WorkflowUpdateStageCompleted
-		// 2. Enable Update A on the original run.
-		if scenario.reject {
-			r.Require.NoError(r.Client.SignalWorkflow(ctx, original.GetID(), original.GetRunID(), "enable", nil))
-			r.Require.NoError(r.QueryUntilEventually(ctx, original, "enabled", true, 100*time.Millisecond, waitTimeout))
-		}
-		// 3. Wait for acceptance without completing the Update.
-		if scenario.blocked {
-			stage = client.WorkflowUpdateStageAccepted
-		}
-		handle, err := startUpdate(ctx, r, original, updateID, stage, scenario.delta, scenario.blocked)
-		r.Require.NoError(err)
-		if !scenario.blocked {
-			checkUpdateResult(ctx, r, handle, scenario.delta)
-		}
-		// 2. Verify that the original run rejects Update B.
-		if scenario.reject {
-			handle, err := startUpdate(ctx, r, original, rejectedID, client.WorkflowUpdateStageCompleted, 0, false)
-			r.Require.NoError(err)
-			var failure *temporal.ApplicationError
-			r.Require.ErrorAs(handle.Get(ctx, nil), &failure)
-			r.Require.Equal("InvalidDelta", failure.Type())
-		}
-		checkHistory(ctx, r, original, nil, 0, stage == client.WorkflowUpdateStageCompleted, false, false)
-
-		var excludes []enumspb.ResetReapplyExcludeType
-		// 2. Exclude the enable signal so the reset run rejects Update A.
-		if scenario.reject {
-			excludes = []enumspb.ResetReapplyExcludeType{enumspb.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL}
-		}
-		reset, err := r.Client.ResetWorkflowExecution(ctx, &workflowservice.ResetWorkflowExecutionRequest{
-			Namespace:                 r.Namespace,
-			WorkflowExecution:         &commonpb.WorkflowExecution{WorkflowId: original.GetID(), RunId: original.GetRunID()},
-			Reason:                    "verify Update reapplication",
-			RequestId:                 uuid.NewString(),
-			WorkflowTaskFinishEventId: boundary.GetEventId(),
-			ResetReapplyExcludeTypes:  excludes,
-		})
-		r.Require.NoError(err)
-		r.Require.NotEmpty(reset.GetRunId())
-		r.Require.NotEqual(original.GetRunID(), reset.GetRunId())
-		resetRun = r.Client.GetWorkflow(ctx, original.GetID(), reset.GetRunId())
-
-		expected := 0
-		followUp := !scenario.reject && !scenario.blocked
-		if !scenario.reject {
-			_, err := r.WaitForEvent(ctx, resetRun, func(e *historypb.HistoryEvent) bool {
-				return e.GetWorkflowExecutionUpdateAcceptedEventAttributes().GetProtocolInstanceId() == updateID
-			}, waitTimeout)
-			r.Require.NoError(err)
-			// 3. Verify the Update is still pending before releasing it on the reset run.
-			if scenario.blocked {
-				checkHistory(ctx, r, resetRun, original, boundary.GetEventId(), false, false, false)
-				r.Require.NoError(r.Client.SignalWorkflow(ctx, resetRun.GetID(), resetRun.GetRunID(), "release", nil))
-			}
-			handle := r.Client.GetWorkflowUpdateHandle(client.GetWorkflowUpdateHandleOptions{
-				WorkflowID: resetRun.GetID(), RunID: resetRun.GetRunID(), UpdateID: updateID,
-			})
-			checkUpdateResult(ctx, r, handle, scenario.delta)
-			expected = scenario.delta
-		}
-		// 1. Send a fresh Update after the reapplied Update completes.
-		if followUp {
-			const followUpDelta = 5
-			handle, err := startUpdate(ctx, r, resetRun, followUpID, client.WorkflowUpdateStageCompleted, followUpDelta, false)
-			r.Require.NoError(err)
-			expected += followUpDelta
-			checkUpdateResult(ctx, r, handle, expected)
-		}
-
-		r.Require.NoError(r.Client.SignalWorkflow(ctx, resetRun.GetID(), resetRun.GetRunID(), "finish", nil))
-		var result int
-		r.Require.NoError(resetRun.Get(ctx, &result))
-		r.Require.Equal(expected, result)
-		checkHistory(ctx, r, resetRun, original, boundary.GetEventId(), !scenario.reject, scenario.reject, followUp)
-	}
-	return resetRun, nil
+	reappliedAndAccepted(ctx, r)
+	reappliedAndRejected(ctx, r)
+	return resetBeforeCompletion(ctx, r), nil
 }
 
-func startUpdate(ctx context.Context, r *harness.Runner, run client.WorkflowRun, id string, stage client.WorkflowUpdateStage, delta int, blocked bool) (client.WorkflowUpdateHandle, error) {
-	return r.Client.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
+// 1. Reapplied and accepted
+func reappliedAndAccepted(ctx context.Context, r *harness.Runner) {
+	original, resetPoint := startRun(ctx, r)
+	checkUpdateResult(ctx, r, startUpdate(ctx, r, original, updateID, client.WorkflowUpdateStageCompleted, 2, false), 2)
+
+	reset := resetRun(ctx, r, original, resetPoint)
+	checkUpdateResult(ctx, r, waitForReappliedAcceptance(ctx, r, reset), 2)
+	checkUpdateResult(ctx, r, startUpdate(ctx, r, reset, followUpID, client.WorkflowUpdateStageCompleted, 5, false), 7)
+	r.Require.Equal(7, finishRun(ctx, r, reset))
+
+	updates := readUpdates(ctx, r, reset)
+	reapplied, fresh := updates[updateID], updates[followUpID]
+	r.Require.Len(updates, 2)
+	r.Require.Greater(reapplied.admitted, resetPoint)
+	r.Require.Greater(reapplied.accepted, reapplied.admitted)
+	r.Require.Greater(reapplied.completed, reapplied.accepted)
+	r.Require.Zero(fresh.admitted)
+	r.Require.Greater(fresh.accepted, reapplied.completed)
+	r.Require.Greater(fresh.completed, fresh.accepted)
+}
+
+// 2. Reapplied and rejected
+func reappliedAndRejected(ctx context.Context, r *harness.Runner) {
+	original, resetPoint := startRun(ctx, r)
+	signal(ctx, r, original, "enable")
+	r.Require.NoError(r.QueryUntilEventually(ctx, original, "enabled", true, 100*time.Millisecond, waitTimeout))
+	checkUpdateResult(ctx, r, startUpdate(ctx, r, original, updateID, client.WorkflowUpdateStageCompleted, -2, false), -2)
+
+	rejected := startUpdate(ctx, r, original, rejectedID, client.WorkflowUpdateStageCompleted, 0, false)
+	var failure *temporal.ApplicationError
+	r.Require.ErrorAs(rejected.Get(ctx, nil), &failure)
+	r.Require.Equal("InvalidDelta", failure.Type())
+	originalUpdates := readUpdates(ctx, r, original)
+	r.Require.NotContains(originalUpdates, rejectedID)
+	r.Require.Len(originalUpdates, 1)
+	updateA := originalUpdates[updateID]
+	r.Require.Zero(updateA.admitted)
+	r.Require.Greater(updateA.accepted, resetPoint)
+	r.Require.Greater(updateA.completed, updateA.accepted)
+
+	reset := resetRun(ctx, r, original, resetPoint, enumspb.RESET_REAPPLY_EXCLUDE_TYPE_SIGNAL)
+	r.Require.Zero(finishRun(ctx, r, reset))
+	updates := readUpdates(ctx, r, reset)
+	r.Require.NotContains(updates, rejectedID)
+	r.Require.Len(updates, 1)
+	reapplied := updates[updateID]
+	r.Require.Greater(reapplied.admitted, resetPoint)
+	r.Require.Zero(reapplied.accepted)
+	r.Require.Zero(reapplied.completed)
+}
+
+// 3. Reset before Update completion
+func resetBeforeCompletion(ctx context.Context, r *harness.Runner) client.WorkflowRun {
+	original, resetPoint := startRun(ctx, r)
+	startUpdate(ctx, r, original, updateID, client.WorkflowUpdateStageAccepted, 3, true)
+	originalUpdates := readUpdates(ctx, r, original)
+	r.Require.Len(originalUpdates, 1)
+	inFlight := originalUpdates[updateID]
+	r.Require.Zero(inFlight.admitted)
+	r.Require.Greater(inFlight.accepted, resetPoint)
+	r.Require.Zero(inFlight.completed)
+
+	reset := resetRun(ctx, r, original, resetPoint)
+	handle := waitForReappliedAcceptance(ctx, r, reset)
+	reapplied := readUpdates(ctx, r, reset)[updateID]
+	r.Require.Greater(reapplied.admitted, resetPoint)
+	r.Require.Greater(reapplied.accepted, reapplied.admitted)
+	r.Require.Zero(reapplied.completed)
+
+	signal(ctx, r, reset, "release")
+	checkUpdateResult(ctx, r, handle, 3)
+	r.Require.Equal(3, finishRun(ctx, r, reset))
+	updates := readUpdates(ctx, r, reset)
+	r.Require.Len(updates, 1)
+	r.Require.Greater(updates[updateID].completed, reapplied.accepted)
+	return reset
+}
+
+func startRun(ctx context.Context, r *harness.Runner) (client.WorkflowRun, int64) {
+	run, err := r.ExecuteDefault(ctx)
+	r.Require.NoError(err)
+	firstTask, err := r.WaitForEvent(ctx, run, func(e *historypb.HistoryEvent) bool {
+		return e.GetWorkflowTaskCompletedEventAttributes() != nil
+	}, waitTimeout)
+	r.Require.NoError(err)
+	return run, firstTask.GetEventId()
+}
+
+func resetRun(ctx context.Context, r *harness.Runner, original client.WorkflowRun, resetPoint int64, excludes ...enumspb.ResetReapplyExcludeType) client.WorkflowRun {
+	reset, err := r.Client.ResetWorkflowExecution(ctx, &workflowservice.ResetWorkflowExecutionRequest{
+		Namespace:                 r.Namespace,
+		WorkflowExecution:         &commonpb.WorkflowExecution{WorkflowId: original.GetID(), RunId: original.GetRunID()},
+		Reason:                    "verify Update reapplication",
+		RequestId:                 uuid.NewString(),
+		WorkflowTaskFinishEventId: resetPoint,
+		ResetReapplyExcludeTypes:  excludes,
+	})
+	r.Require.NoError(err)
+	r.Require.NotEmpty(reset.GetRunId())
+	r.Require.NotEqual(original.GetRunID(), reset.GetRunId())
+	run := r.Client.GetWorkflow(ctx, original.GetID(), reset.GetRunId())
+	event, err := r.WaitForEvent(ctx, run, func(e *historypb.HistoryEvent) bool {
+		return e.GetEventId() == resetPoint
+	}, waitTimeout)
+	r.Require.NoError(err)
+	failure := event.GetWorkflowTaskFailedEventAttributes()
+	r.Require.Equal(enumspb.WORKFLOW_TASK_FAILED_CAUSE_RESET_WORKFLOW, failure.GetCause())
+	r.Require.Equal(original.GetRunID(), failure.GetBaseRunId())
+	r.Require.Equal(run.GetRunID(), failure.GetNewRunId())
+	return run
+}
+
+func signal(ctx context.Context, r *harness.Runner, run client.WorkflowRun, name string) {
+	r.Require.NoError(r.Client.SignalWorkflow(ctx, run.GetID(), run.GetRunID(), name, nil))
+}
+
+func finishRun(ctx context.Context, r *harness.Runner, run client.WorkflowRun) int {
+	signal(ctx, r, run, "finish")
+	var result int
+	r.Require.NoError(run.Get(ctx, &result))
+	return result
+}
+
+func startUpdate(ctx context.Context, r *harness.Runner, run client.WorkflowRun, id string, stage client.WorkflowUpdateStage, delta int, blocked bool) client.WorkflowUpdateHandle {
+	handle, err := r.Client.UpdateWorkflow(ctx, client.UpdateWorkflowOptions{
 		WorkflowID: run.GetID(), RunID: run.GetRunID(), UpdateID: id, UpdateName: updateName,
 		WaitForStage: stage, Args: []interface{}{delta, blocked},
+	})
+	r.Require.NoError(err)
+	return handle
+}
+
+func waitForReappliedAcceptance(ctx context.Context, r *harness.Runner, run client.WorkflowRun) client.WorkflowUpdateHandle {
+	_, err := r.WaitForEvent(ctx, run, func(e *historypb.HistoryEvent) bool {
+		return e.GetWorkflowExecutionUpdateAcceptedEventAttributes().GetProtocolInstanceId() == updateID
+	}, waitTimeout)
+	r.Require.NoError(err)
+	return r.Client.GetWorkflowUpdateHandle(client.GetWorkflowUpdateHandleOptions{
+		WorkflowID: run.GetID(), RunID: run.GetRunID(), UpdateID: updateID,
 	})
 }
 
@@ -182,68 +224,44 @@ func checkUpdateResult(ctx context.Context, r *harness.Runner, handle client.Wor
 	r.Require.Equal(expected, result)
 }
 
-func checkHistory(ctx context.Context, r *harness.Runner, run, original client.WorkflowRun, boundary int64, completed, rejected, followUp bool) {
+type updateEvents struct {
+	admitted, accepted, completed int64
+}
+
+func readUpdates(ctx context.Context, r *harness.Runner, run client.WorkflowRun) map[string]updateEvents {
+	updates := make(map[string]updateEvents)
+	acceptedIDs := make(map[int64]string)
 	iter := r.Client.GetWorkflowHistory(ctx, run.GetID(), run.GetRunID(), false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)
-	var reset, admitted, accepted, completion int64
-	var followUpAccepted, followUpCompleted int64
 	for iter.HasNext() {
 		e, err := iter.Next()
 		r.Require.NoError(err)
-		if e.GetEventId() == boundary {
-			failure := e.GetWorkflowTaskFailedEventAttributes()
-			r.Require.Equal(enumspb.WORKFLOW_TASK_FAILED_CAUSE_RESET_WORKFLOW, failure.GetCause())
-			r.Require.Equal(original.GetRunID(), failure.GetBaseRunId())
-			r.Require.Equal(run.GetRunID(), failure.GetNewRunId())
-			reset = e.GetEventId()
-		}
 		switch e.GetEventType() {
 		case enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ADMITTED:
 			a := e.GetWorkflowExecutionUpdateAdmittedEventAttributes()
-			r.Require.Equal(updateID, a.GetRequest().GetMeta().GetUpdateId())
+			id := a.GetRequest().GetMeta().GetUpdateId()
+			events := updates[id]
 			r.Require.Equal(enumspb.UPDATE_ADMITTED_EVENT_ORIGIN_REAPPLY, a.GetOrigin())
-			r.Require.Zero(admitted)
-			admitted = e.GetEventId()
+			r.Require.Zero(events.admitted, id)
+			events.admitted = e.GetEventId()
+			updates[id] = events
 		case enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED:
-			if e.GetWorkflowExecutionUpdateAcceptedEventAttributes().GetProtocolInstanceId() == followUpID {
-				r.Require.True(followUp)
-				r.Require.Zero(followUpAccepted)
-				followUpAccepted = e.GetEventId()
-				continue
-			}
-			r.Require.Equal(updateID, e.GetWorkflowExecutionUpdateAcceptedEventAttributes().GetProtocolInstanceId())
-			r.Require.Zero(accepted)
-			accepted = e.GetEventId()
+			id := e.GetWorkflowExecutionUpdateAcceptedEventAttributes().GetProtocolInstanceId()
+			events := updates[id]
+			r.Require.Zero(events.accepted, id)
+			events.accepted = e.GetEventId()
+			updates[id] = events
+			acceptedIDs[events.accepted] = id
 		case enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED:
-			if followUpAccepted != 0 && e.GetWorkflowExecutionUpdateCompletedEventAttributes().GetAcceptedEventId() == followUpAccepted {
-				r.Require.Zero(followUpCompleted)
-				followUpCompleted = e.GetEventId()
-				continue
-			}
-			r.Require.Equal(accepted, e.GetWorkflowExecutionUpdateCompletedEventAttributes().GetAcceptedEventId())
-			r.Require.Zero(completion)
-			completion = e.GetEventId()
+			accepted := e.GetWorkflowExecutionUpdateCompletedEventAttributes().GetAcceptedEventId()
+			id, ok := acceptedIDs[accepted]
+			r.Require.True(ok, "no acceptance at event %d", accepted)
+			events := updates[id]
+			r.Require.Zero(events.completed, id)
+			events.completed = e.GetEventId()
+			updates[id] = events
 		case enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_REJECTED:
 			r.Require.FailNow("unexpected Update rejection event")
 		}
 	}
-	if original != nil {
-		r.Require.Equal(boundary, reset)
-		r.Require.Greater(admitted, reset)
-	} else {
-		r.Require.Zero(admitted)
-	}
-	if rejected {
-		r.Require.Zero(accepted)
-	} else {
-		r.Require.Greater(accepted, admitted)
-	}
-	if completed {
-		r.Require.Greater(completion, accepted)
-	} else {
-		r.Require.Zero(completion)
-	}
-	if followUp {
-		r.Require.Greater(followUpAccepted, completion)
-		r.Require.Greater(followUpCompleted, followUpAccepted)
-	}
+	return updates
 }

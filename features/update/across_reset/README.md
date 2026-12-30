@@ -2,7 +2,7 @@
 
 Workflow Reset creates a new run of the same Workflow ID at a specified history boundary. Eligible Updates after that boundary are delivered to the new run and validated against its state.
 
-Unlike reapplied signals, a reapplied Update must be validated again against the reset run's state, keep its Update ID, and complete exactly once, including when it was still in progress at reset time.
+Unlike reapplied signals, a reapplied Update keeps its Update ID and must be validated again against the reset run's state. If accepted, it completes exactly once, even if it was still in progress at reset time.
 
 # Detailed spec
 

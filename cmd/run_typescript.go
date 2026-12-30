@@ -37,8 +37,9 @@ func (p *Preparer) BuildTypeScriptProgram(ctx context.Context) (sdkbuild.Program
 			"@temporalio/interceptors-opentelemetry": tracingVersion,
 			"@opentelemetry/api":                     "1.9.0",
 			"@opentelemetry/resources":               "^1.30.1",
+			"@opentelemetry/resources-v2":            "npm:@opentelemetry/resources@^2.12.2",
 			"@opentelemetry/sdk-trace-base":          "^1.30.1",
-			"@opentelemetry/sdk-trace-node":          "^1.30.1",
+			"@opentelemetry/sdk-trace-node":          "^2.12.2",
 		}
 	} else {
 		// Cross-language participants may depend on newer SDK APIs than the ordinary

@@ -12,7 +12,6 @@ import io.temporal.workflow.*;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -233,7 +232,11 @@ public interface feature extends Feature {
     }
 
     private static WorkflowStub bind(Runner runner, Run run) {
-      return runner.client.newUntypedWorkflowStub(run.execution, Optional.empty());
+      return runner.client.newUntypedWorkflowStub(
+          WorkflowTargetOptions.newBuilder()
+              .setWorkflowId(run.execution.getWorkflowId())
+              .setRunId(run.execution.getRunId())
+              .build());
     }
 
     private static int finishRun(WorkflowStub stub) throws Exception {

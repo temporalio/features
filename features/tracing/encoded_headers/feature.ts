@@ -1,7 +1,12 @@
 import * as assert from 'node:assert/strict';
 import { Resource } from '@opentelemetry/resources';
+import { resourceFromAttributes } from '@opentelemetry/resources-v2';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
-import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
+import {
+  InMemorySpanExporter as NodeInMemorySpanExporter,
+  NodeTracerProvider,
+  SimpleSpanProcessor as NodeSimpleSpanProcessor,
+} from '@opentelemetry/sdk-trace-node';
 import { Feature } from '@temporalio/harness';
 import { defaultPayloadConverter, Payload, PayloadCodec } from '@temporalio/common';
 import { temporal } from '@temporalio/proto';
@@ -35,11 +40,17 @@ class WrappingCodec implements PayloadCodec {
   }
 }
 
-const resource = new Resource({ 'service.name': 'encoded-headers-feature' });
-const spanProcessor = new SimpleSpanProcessor(new InMemorySpanExporter());
-const provider = new NodeTracerProvider({ resource, spanProcessors: [spanProcessor] });
+const resourceAttributes = { 'service.name': 'encoded-headers-feature' };
+const provider = new NodeTracerProvider({
+  resource: resourceFromAttributes(resourceAttributes),
+  spanProcessors: [new NodeSimpleSpanProcessor(new NodeInMemorySpanExporter())],
+});
 provider.register();
 const tracer = provider.getTracer('encoded-headers-feature');
+
+// The Temporal plugin still exports workflow spans with the OpenTelemetry v1 SDK.
+const resource = new Resource(resourceAttributes);
+const spanProcessor = new SimpleSpanProcessor(new InMemorySpanExporter());
 const tracingOptions = { resource, spanProcessor, tracer, encodeClientHeaders: true };
 const tracingPlugin = new OpenTelemetryPlugin(tracingOptions);
 

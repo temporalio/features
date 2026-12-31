@@ -3,6 +3,7 @@ package features
 import (
 	activity_basic_no_workflow_timeout "github.com/temporalio/features/features/activity/basic_no_workflow_timeout"
 	activity_cancel_try_cancel "github.com/temporalio/features/features/activity/cancel_try_cancel"
+	activity_cancel_without_heartbeat "github.com/temporalio/features/features/activity/cancel_without_heartbeat"
 	activity_retry_on_error "github.com/temporalio/features/features/activity/retry_on_error"
 	activity_shutdown "github.com/temporalio/features/features/activity/shutdown"
 	activity_standalone "github.com/temporalio/features/features/activity/standalone"
@@ -104,6 +105,7 @@ func init() {
 	harness.MustRegisterFeatures(
 		activity_basic_no_workflow_timeout.Feature,
 		activity_cancel_try_cancel.Feature,
+		activity_cancel_without_heartbeat.Feature,
 		activity_retry_on_error.Feature,
 		activity_shutdown.Feature,
 		activity_standalone.Feature,

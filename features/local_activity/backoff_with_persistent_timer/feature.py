@@ -11,19 +11,20 @@ RETRY_BACKOFF = timedelta(seconds=4)
 
 
 @activity.defn
-async def fail_once() -> int:
+async def fail_once(input_value: str) -> str:
     attempt = activity.info().attempt
     if attempt == 1:
         raise ApplicationError("first attempt fails")
-    return attempt
+    return f"{input_value}:{attempt}"
 
 
 @workflow.defn
 class Workflow:
     @workflow.run
-    async def run(self) -> int:
+    async def run(self) -> str:
         return await workflow.execute_local_activity(
             fail_once,
+            "retry-input",
             schedule_to_close_timeout=timedelta(minutes=1),
             local_retry_threshold=timedelta(seconds=1),
             retry_policy=RetryPolicy(
@@ -33,7 +34,7 @@ class Workflow:
 
 
 async def check_result(runner: Runner, handle: WorkflowHandle) -> None:
-    assert await handle.result() == 2
+    assert await handle.result() == "retry-input:2"
     events = (await handle.fetch_history()).events
     marker = next(
         (

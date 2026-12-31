@@ -21,11 +21,11 @@ pub struct Workflow;
 #[workflow_methods]
 impl Workflow {
     #[run]
-    pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<u32> {
-        let attempt = ctx
+    pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<String> {
+        let result = ctx
             .execute_local_activity(
                 Activities::fail_once,
-                (),
+                "retry-input".to_owned(),
                 LocalActivityOptions::builder()
                     .schedule_to_close_timeout(Duration::from_secs(60))
                     .timer_backoff_threshold(Duration::from_secs(1))
@@ -38,7 +38,7 @@ impl Workflow {
                     .build(),
             )
             .await?;
-        Ok(attempt)
+        Ok(result)
     }
 }
 
@@ -47,12 +47,12 @@ pub struct Activities;
 #[activities]
 impl Activities {
     #[activity]
-    pub async fn fail_once(ctx: ActivityContext) -> Result<u32, ActivityError> {
+    pub async fn fail_once(ctx: ActivityContext, input: String) -> Result<String, ActivityError> {
         let attempt = ctx.info().attempt;
         if attempt == 1 {
             return Err(anyhow!("first attempt fails").into());
         }
-        Ok(attempt)
+        Ok(format!("{input}:{attempt}"))
     }
 }
 
@@ -78,10 +78,13 @@ impl Feature for BackoffWithPersistentTimer {
                 .client
                 .start_workflow(Workflow::run, (), ctx.start_options())
                 .await?;
-            let attempt = handle
+            let result = handle
                 .get_result(WorkflowGetResultOptions::default())
                 .await?;
-            ensure!(attempt == 2, "expected attempt 2, got {attempt}");
+            ensure!(
+                result == "retry-input:2",
+                "expected retry-input:2, got {result}"
+            );
             let events = handle
                 .fetch_history(Default::default())
                 .into_events()

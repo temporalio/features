@@ -31,13 +31,13 @@ class FeatureWorkflow
     {
         return yield Workflow::executeActivity(
             ACTIVITY_NAME,
-            [],
+            ['retry-input'],
             LocalActivityOptions::new()
                 ->withScheduleToCloseTimeout('1 minute')
                 ->withRetryOptions(RetryOptions::new()
                     ->withInitialInterval(RETRY_BACKOFF_SECONDS)
                     ->withMaximumAttempts(2)),
-            Type::TYPE_INT,
+            Type::TYPE_STRING,
         );
     }
 }
@@ -46,13 +46,13 @@ class FeatureWorkflow
 class FeatureActivity
 {
     #[ActivityMethod(ACTIVITY_NAME)]
-    public function failOnce(): int
+    public function failOnce(string $input): string
     {
         $attempt = Activity::getInfo()->attempt;
         if ($attempt === 1) {
             throw new ApplicationFailure('first attempt fails', 'FirstAttempt', false);
         }
-        return $attempt;
+        return "$input:$attempt";
     }
 }
 
@@ -70,7 +70,7 @@ class FeatureChecker
                 ->withWorkflowTaskTimeout('3 seconds'),
         );
         $client->start($stub);
-        Assert::same($stub->getResult(Type::TYPE_INT), 2);
+        Assert::same($stub->getResult(Type::TYPE_STRING), 'retry-input:2');
 
         $failureTaskId = null;
         $timerEventId = null;

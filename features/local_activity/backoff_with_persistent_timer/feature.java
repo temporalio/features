@@ -22,11 +22,11 @@ public interface feature extends Feature {
   Duration RETRY_BACKOFF = Duration.ofSeconds(4);
 
   @WorkflowMethod
-  int workflow();
+  String workflow();
 
   @ActivityInterface
   interface Activities {
-    int failOnce();
+    String failOnce(String input);
   }
 
   class Impl implements feature {
@@ -36,7 +36,7 @@ public interface feature extends Feature {
     }
 
     @Override
-    public int workflow() {
+    public String workflow() {
       var activities =
           Workflow.newLocalActivityStub(
               Activities.class,
@@ -49,12 +49,12 @@ public interface feature extends Feature {
                           .setMaximumAttempts(2)
                           .build())
                   .build());
-      return activities.failOnce();
+      return activities.failOnce("retry-input");
     }
 
     @Override
     public void checkResult(Runner runner, Run run) throws Exception {
-      assertEquals(2, runner.waitForRunResult(run, Integer.class));
+      assertEquals("retry-input:2", runner.waitForRunResult(run, String.class));
       var events = runner.getWorkflowHistory(run).getEventsList();
       var marker =
           events.stream()
@@ -91,12 +91,12 @@ public interface feature extends Feature {
 
   class FailOnceActivity implements Activities {
     @Override
-    public int failOnce() {
+    public String failOnce(String input) {
       var attempt = Activity.getExecutionContext().getInfo().getAttempt();
       if (attempt == 1) {
         throw ApplicationFailure.newFailure("first attempt fails", "FirstAttempt");
       }
-      return attempt;
+      return input + ":" + attempt;
     }
   }
 }

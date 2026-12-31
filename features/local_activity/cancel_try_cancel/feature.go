@@ -19,7 +19,12 @@ var Feature = harness.Feature{
 	Activities:      CancellableActivity,
 	ExpectRunResult: "cancelled",
 	CheckHistory:    checkHistory,
+	StartWorkflowOptionsMutator: func(opts *client.StartWorkflowOptions) {
+		opts.WorkflowExecutionTimeout = workflowTimeout
+	},
 }
+
+const workflowTimeout = time.Minute
 
 func Workflow(ctx workflow.Context) (string, error) {
 	actCtx, cancel := workflow.WithCancel(workflow.WithLocalActivityOptions(ctx, workflow.LocalActivityOptions{
@@ -54,8 +59,10 @@ func CancellableActivity(ctx context.Context) error {
 	if err := c.SignalWorkflow(notifyCtx, execution.ID, execution.RunID, "activity-cancelled", nil); err != nil {
 		return err
 	}
-	// Keep the activity running until the workflow completes to distinguish TryCancel from WaitCancellationCompleted.
-	return c.GetWorkflow(notifyCtx, execution.ID, execution.RunID).Get(notifyCtx, nil)
+	// A wait-for-completion regression must hit the workflow timeout before the activity can exit.
+	waitCtx, cancelWait := context.WithTimeout(context.WithoutCancel(ctx), workflowTimeout+30*time.Second)
+	defer cancelWait()
+	return c.GetWorkflow(waitCtx, execution.ID, execution.RunID).Get(waitCtx, nil)
 }
 
 func checkHistory(ctx context.Context, runner *harness.Runner, run client.WorkflowRun) error {

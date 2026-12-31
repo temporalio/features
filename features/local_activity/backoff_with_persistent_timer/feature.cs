@@ -16,7 +16,7 @@ class Feature : IFeature
 
     public async Task CheckResultAsync(Runner runner, WorkflowHandle handle)
     {
-        Assert.Equal(2, await handle.GetResultAsync<int>());
+        Assert.Equal("retry-input:2", await handle.GetResultAsync<string>());
         var history = await handle.FetchHistoryAsync();
         var marker = history.Events.Select(e => e.MarkerRecordedEventAttributes).FirstOrDefault(
             attrs => attrs?.MarkerName == "core_local_activity" && attrs.Failure != null);
@@ -34,9 +34,9 @@ class Feature : IFeature
     class MyWorkflow
     {
         [WorkflowRun]
-        public Task<int> RunAsync() =>
+        public Task<string> RunAsync() =>
             Workflow.ExecuteLocalActivityAsync(
-                () => MyActivities.FailOnce(),
+                () => MyActivities.FailOnce("retry-input"),
                 new()
                 {
                     ScheduleToCloseTimeout = TimeSpan.FromMinutes(1),
@@ -48,14 +48,14 @@ class Feature : IFeature
     class MyActivities
     {
         [Activity]
-        public static int FailOnce()
+        public static string FailOnce(string input)
         {
             var attempt = ActivityExecutionContext.Current.Info.Attempt;
             if (attempt == 1)
             {
                 throw new ApplicationFailureException("first attempt fails");
             }
-            return attempt;
+            return $"{input}:{attempt}";
         }
     }
 }

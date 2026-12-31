@@ -9,17 +9,17 @@ const activities = proxyLocalActivities<typeof activitiesImpl>({
   retry: { initialInterval: retryBackoffSeconds * 1000, maximumAttempts: 2 },
 });
 
-export async function workflow(): Promise<number> {
-  return await activities.failOnce();
+export async function workflow(): Promise<string> {
+  return await activities.failOnce('retry-input');
 }
 
 const activitiesImpl = {
-  async failOnce(): Promise<number> {
+  async failOnce(input: string): Promise<string> {
     const { attempt } = Context.current().info;
     if (attempt === 1) {
       throw new Error('first attempt fails');
     }
-    return attempt;
+    return `${input}:${attempt}`;
   },
 };
 
@@ -27,9 +27,9 @@ export const feature = new Feature({
   workflow,
   activities: activitiesImpl,
   async checkResult(_runner, handle) {
-    const attempt = await handle.result();
-    if (attempt !== 2) {
-      throw new Error(`expected attempt 2, got ${attempt}`);
+    const result = await handle.result();
+    if (result !== 'retry-input:2') {
+      throw new Error(`expected retry-input:2, got ${result}`);
     }
     const { events } = await handle.fetchHistory();
     const marker = events?.find(

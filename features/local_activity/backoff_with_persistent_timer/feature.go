@@ -3,6 +3,7 @@ package backoff_with_persistent_timer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/temporalio/features/harness/go/harness"
@@ -19,7 +20,7 @@ const retryBackoff = 4 * time.Second
 var Feature = harness.Feature{
 	Workflows:       Workflow,
 	Activities:      FailOnce,
-	ExpectRunResult: int32(2),
+	ExpectRunResult: "retry-input:2",
 	StartWorkflowOptionsMutator: func(opts *client.StartWorkflowOptions) {
 		// The Go SDK uses the workflow task timeout as its local retry threshold.
 		opts.WorkflowTaskTimeout = 3 * time.Second
@@ -27,7 +28,7 @@ var Feature = harness.Feature{
 	CheckHistory: checkHistory,
 }
 
-func Workflow(ctx workflow.Context) (int32, error) {
+func Workflow(ctx workflow.Context) (string, error) {
 	ctx = workflow.WithLocalActivityOptions(ctx, workflow.LocalActivityOptions{
 		ScheduleToCloseTimeout: time.Minute,
 		RetryPolicy: &temporal.RetryPolicy{
@@ -35,17 +36,17 @@ func Workflow(ctx workflow.Context) (int32, error) {
 			MaximumAttempts: 2,
 		},
 	})
-	var attempt int32
-	err := workflow.ExecuteLocalActivity(ctx, FailOnce).Get(ctx, &attempt)
-	return attempt, err
+	var result string
+	err := workflow.ExecuteLocalActivity(ctx, FailOnce, "retry-input").Get(ctx, &result)
+	return result, err
 }
 
-func FailOnce(ctx context.Context) (int32, error) {
+func FailOnce(ctx context.Context, input string) (string, error) {
 	attempt := activity.GetInfo(ctx).Attempt
 	if attempt == 1 {
-		return 0, errors.New("first attempt fails")
+		return "", errors.New("first attempt fails")
 	}
-	return attempt, nil
+	return fmt.Sprintf("%s:%d", input, attempt), nil
 }
 
 func checkHistory(ctx context.Context, runner *harness.Runner, run client.WorkflowRun) error {

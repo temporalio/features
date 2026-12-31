@@ -1,0 +1,14 @@
+{
+  "runVariants": [
+    {
+      "name": "worker-commands-enabled",
+      "dynamicConfig": {
+        "frontend.WorkerCommandsEnabled": true,
+        "system.enableCancelActivityWorkerCommand": true
+      },
+      "expectNamespaceCapabilities": {
+        "workerCommands": true
+      }
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-name: Continuous Integration
+name: CI
 
 on: # rebuild any PRs and main branch changes
   pull_request:
@@ -251,7 +251,7 @@ jobs:
       - run: gem install rubocop
       - run: rubocop
 
-  feature-tests-cross-language:
+  test-cross-language:
     needs: build-go
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -309,7 +309,7 @@ jobs:
             --sdk-version "rs=$RS_SDK_VERSION" \
             --sdk-version "ts=$TS_SDK_VERSION"
 
-  feature-tests-ts:
+  test-ts:
     permissions:
       contents: read
       actions: read
@@ -321,7 +321,7 @@ jobs:
       features-repo-ref: ${{ github.head_ref }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
-  feature-tests-go:
+  test-go:
     permissions:
       contents: read
       actions: read
@@ -333,7 +333,7 @@ jobs:
       features-repo-ref: ${{ github.head_ref }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
-  feature-tests-python:
+  test-python:
     permissions:
       contents: read
       actions: read
@@ -345,7 +345,7 @@ jobs:
       features-repo-ref: ${{ github.head_ref }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
-  feature-tests-php:
+  test-php:
     permissions:
       contents: read
       actions: read
@@ -357,7 +357,7 @@ jobs:
       features-repo-ref: ${{ github.head_ref }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
-  feature-tests-java:
+  test-java:
     permissions:
       contents: read
       actions: read
@@ -369,7 +369,7 @@ jobs:
       features-repo-ref: ${{ github.head_ref }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
-  feature-tests-dotnet:
+  test-dotnet:
     permissions:
       contents: read
       actions: read
@@ -381,7 +381,7 @@ jobs:
       features-repo-ref: ${{ github.head_ref }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
-  feature-tests-ruby:
+  test-ruby:
     permissions:
       contents: read
       actions: read
@@ -411,7 +411,7 @@ jobs:
       - run: cargo test --locked
       - run: cargo clippy --locked -- -D warnings
 
-  feature-tests-rust:
+  test-rust:
     permissions:
       contents: read
       actions: read
@@ -423,7 +423,7 @@ jobs:
       features-repo-ref: ${{ github.head_ref }}
       features-repo-path: ${{ github.event.pull_request.head.repo.full_name }}
 
-  build-docker-images:
+  docker:
     needs: build-go
     uses: ./.github/workflows/all-docker-images.yaml
     secrets: inherit
@@ -437,3 +437,31 @@ jobs:
       cs-ver: 'v${{ needs.build-go.outputs.csharp_latest }}'
       rb-ver: 'v${{ needs.build-go.outputs.ruby_latest }}'
       rs-ver: 'v${{ needs.build-go.outputs.rust_latest }}'
+
+  required-pr-checks:
+    name: Required PR Checks
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    needs:
+      - build-go
+      - build-ts
+      - build-python
+      - build-php
+      - build-java
+      - build-dotnet
+      - build-ruby
+      - build-rust
+      - test-cross-language
+      - test-ts
+      - test-go
+      - test-python
+      - test-php
+      - test-java
+      - test-dotnet
+      - test-ruby
+      - test-rust
+      - docker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if any check failed or was cancelled
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: exit 1

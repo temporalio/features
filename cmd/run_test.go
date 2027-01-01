@@ -115,6 +115,33 @@ func TestRunBatchRejectsVariantWithExternalServer(t *testing.T) {
 	}
 }
 
+func TestRunFeaturesReportsUnexecutedBatches(t *testing.T) {
+	r := NewRunner(RunConfig{
+		Server:         "localhost:7233",
+		ClientCertPath: "cert-with-no-key",
+		RetainTempDir:  true,
+	})
+	features := []*RunFeature{
+		{Dir: "activity/basic"},
+		{
+			Dir: "worker_shutdown/poll_complete_on_shutdown",
+			Config: hcmd.RunFeatureConfig{RunVariants: []hcmd.RunVariantConfig{
+				{Name: "enabled"},
+				{Name: "disabled"},
+			}},
+		},
+	}
+	err := r.runFeatures(context.Background(), features, []string{"activity/basic", "worker_shutdown/poll_complete_on_shutdown"})
+	if err == nil || !strings.Contains(err.Error(), "got TLS cert with no key") {
+		t.Fatalf("expected a setup error in the default batch, got %v", err)
+	}
+	var out strings.Builder
+	r.formatSummary(&out, false, err)
+	if !strings.Contains(out.String(), "Passed: 0 | Failed: 0 | Skipped: 0 | No outcome reported: 3") {
+		t.Fatalf("summary did not count the default feature and both unexecuted variants:\n%s", out.String())
+	}
+}
+
 func TestFilterFeaturesForExternalServerSkipsImplicitRunVariants(t *testing.T) {
 	r := NewRunner(RunConfig{Server: "localhost:7233"})
 	features := []*RunFeature{
@@ -130,6 +157,10 @@ func TestFilterFeaturesForExternalServerSkipsImplicitRunVariants(t *testing.T) {
 	filtered := r.filterFeaturesForExternalServer(features, nil)
 	if len(filtered) != 1 || filtered[0].Dir != "activity/basic" {
 		t.Fatalf("filtered features = %+v", filtered)
+	}
+	if len(r.outcomes) != 1 || r.outcomes[0].Name != "worker_shutdown/poll_complete_on_shutdown" ||
+		r.outcomes[0].Outcome != featureSkipped || r.outcomes[0].Message == "" {
+		t.Fatalf("skip outcomes = %+v", r.outcomes)
 	}
 }
 

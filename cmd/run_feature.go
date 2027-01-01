@@ -84,6 +84,7 @@ func (r *Runner) globFeatures(patterns []string, crossLanguage bool) ([]*RunFeat
 			if semver.Compare(r.config.Version, feature.Config.Go.MinVersion) < 0 {
 				r.log.Debug("Skipping feature because version too low", "Feature", feature.Dir,
 					"MinVersion", feature.Config.Go.MinVersion)
+				r.recordSkip(feature.Dir, fmt.Sprintf("requires Go SDK %s or newer", feature.Config.Go.MinVersion))
 				return nil
 			}
 		}

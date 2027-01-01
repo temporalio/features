@@ -42,13 +42,15 @@ func runCrossLanguageCmd() *cli.Command {
 				Usage: "Do not delete temporary SDK and driver builds",
 			},
 		}, config.dockerRunFlags()...),
-		Action: func(ctx *cli.Context) error {
+		Action: func(ctx *cli.Context) (err error) {
+			runner := NewRunner(config.RunConfig)
+			runner.crossLanguage = true
+			defer func() { runner.printSummary(err) }()
 			versions, err := config.sdkVersions()
 			if err != nil {
 				return err
 			}
-			runner := NewRunner(config.RunConfig)
-			runner.crossLanguage, runner.crossVersions = true, versions
+			runner.crossVersions = versions
 			for _, language := range config.SDKLanguages.Value() {
 				lang, err := normalizeLangName(language)
 				if err != nil {
@@ -90,7 +92,7 @@ func (r *Runner) runCrossLanguageBatch(ctx context.Context, config RunConfig, ba
 		err := r.runCrossLanguageFeature(ctx, config, feature, r.crossVersions)
 		entry := SummaryEntry{Name: feature.SummaryName(), Outcome: FeaturePassed}
 		if err != nil {
-			entry.Outcome, entry.Message = "FAILED", err.Error()
+			entry.Outcome, entry.Message = featureFailed, err.Error()
 			failed = true
 		}
 		summary = append(summary, entry)
@@ -100,6 +102,7 @@ func (r *Runner) runCrossLanguageBatch(ctx context.Context, config RunConfig, ba
 		label = "default"
 	}
 	r.logFeatureSummary(label, summary)
+	r.recordOutcomes(summary)
 	if failed {
 		return fmt.Errorf("cross-language feature failed")
 	}

@@ -18,6 +18,9 @@ on:
       features-repo-ref:
         type: string
         default: 'main'
+      log-artifact-name:
+        description: Override the job-specific failure-log artifact name; overrides must be unique in a run
+        type: string
       # If set, download the docker image for server from the provided artifact name
       docker-image-artifact-name:
         type: string
@@ -38,6 +41,17 @@ jobs:
       run:
         working-directory: ./features
     steps:
+      - name: Checkout feature CI helpers
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: features-ci-helpers
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/upload-feature-logs
+            .github/scripts/run-feature-container.sh
+
       - name: Print git info
         run: 'echo head_ref: "$GITHUB_HEAD_REF", ref: "$GITHUB_REF", ts version: "$INPUT_VERSION"'
         working-directory: '.'
@@ -151,24 +165,37 @@ jobs:
         working-directory: ./features
 
       - name: Run SDK-features tests directly
+        shell: bash
         if: inputs.docker-image-artifact-name == ''
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_VERSION_IS_REPO_REF: ${{ inputs.version-is-repo-ref }}
+          TEMPORAL_FEATURES_SDK_REPO: ${{ inputs.version-is-repo-ref && inputs.typescript-repo-path || '' }}
+          TEMPORAL_FEATURES_SDK_REF: ${{ inputs.version-is-repo-ref && inputs.version || '' }}
         run: |
           if [ "$INPUT_VERSION_IS_REPO_REF" = "true" ]; then
             go run . run --lang ts --version "$(realpath ../sdk-ts)"
           else
             go run . run --lang ts --version "$INPUT_VERSION"
-          fi
+          fi 2>&1 | tee "$RUNNER_TEMP/feature-test-run.log"
 
       # Running the tests in their own step keeps the logs readable
       - name: Run containerized SDK-features tests
         if: inputs.docker-image-artifact-name
+        shell: bash
         run: |
-          docker compose \
-            -f ./dockerfiles/docker-compose.yml \
-            up --no-log-prefix --exit-code-from features-tests-ts features-tests-ts
+          bash ../features-ci-helpers/.github/scripts/run-feature-container.sh compose features-tests-ts \
+            2>&1 | tee "$RUNNER_TEMP/feature-test-run.log"
+
+      - name: Capture server logs
+        if: failure() && inputs.docker-image-artifact-name
+        continue-on-error: true
+        run: docker compose -f ./dockerfiles/docker-compose.yml logs --no-color --timestamps > "$RUNNER_TEMP/feature-test-server.log" 2>&1
+
+      - uses: ./features-ci-helpers/.github/actions/upload-feature-logs
+        if: failure()
+        with:
+          name: ${{ inputs.log-artifact-name || format('feature-test-logs-ts-{0}', job.check_run_id) }}
 
       - name: Show all container logs before teardown
         if: always() && inputs.docker-image-artifact-name

@@ -18,6 +18,9 @@ on:
       features-repo-ref:
         type: string
         default: 'main'
+      log-artifact-name:
+        description: Override the job-specific failure-log artifact name; overrides must be unique in a run
+        type: string
       docker-image-artifact-name:
         description: Optional server artifact containing temporal-server.tar and temporal-admin-tools.tar
         type: string
@@ -38,6 +41,17 @@ jobs:
       run:
         working-directory: ./features
     steps:
+      - name: Checkout feature CI helpers
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: features-ci-helpers
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/upload-feature-logs
+            .github/scripts/run-feature-container.sh
+
       - name: Checkout SDK features repo
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -65,15 +79,20 @@ jobs:
           cache-bin: false
           workspaces: features/harness/rust
       - name: Build CLI and prepare selected Rust SDK
+        shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
           SOURCE_BUILD: ${{ inputs.version-is-repo-ref }}
         run: |
-          protoc --version
-          go build -o temporal-features .
-          version="$INPUT_VERSION"
-          if [ "$SOURCE_BUILD" = true ]; then version="$(realpath ../sdk-rust)"; fi
-          ./temporal-features prepare --lang rs --version "$version" --dir program-ci-rust
+          {
+            protoc --version
+            go build -o temporal-features .
+            version="$INPUT_VERSION"
+            if [ "$SOURCE_BUILD" = true ]; then version="$(realpath ../sdk-rust)"; fi
+            ./temporal-features prepare --lang rs --version "$version" --dir program-ci-rust
+            if [ "$SOURCE_BUILD" = true ]; then version=$(git -C ../sdk-rust rev-parse HEAD); fi
+            echo "TEMPORAL_FEATURES_SDK_VERSION=$version" >> "$GITHUB_ENV"
+          } 2>&1 | tee "$RUNNER_TEMP/feature-test-prepare.log"
       - name: Download server artifact
         if: inputs.docker-image-artifact-name
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -101,13 +120,26 @@ jobs:
           docker compose -f dockerfiles/docker-compose.yml wait temporal-create-namespace
       # Run the selected native binary, not the published features-tests-rs image.
       - name: Run features with current native replay and outer history comparison
+        shell: bash
         env:
           SERVER_ARTIFACT: ${{ inputs.docker-image-artifact-name }}
           WAIT_EXTRA_FOR_NAMESPACE: 'true'
         run: |
           args=()
-          if [ -n "$SERVER_ARTIFACT" ]; then args+=(--server localhost:7233 --namespace default); fi
-          ./temporal-features run --lang rs --prepared-dir program-ci-rust "${args[@]}"
+          if [ -n "$SERVER_ARTIFACT" ]; then
+            args+=(--server localhost:7233 --namespace default)
+            export TEMPORAL_SERVER_IMAGE="temporaliotest/server:${IMAGE_TAG:-latest}"
+          fi
+          ./temporal-features run --lang rs --prepared-dir program-ci-rust "${args[@]}" \
+            2>&1 | tee "$RUNNER_TEMP/feature-test-run.log"
+      - name: Capture server logs
+        if: failure() && inputs.docker-image-artifact-name
+        continue-on-error: true
+        run: docker compose -f dockerfiles/docker-compose.yml logs --no-color --timestamps > "$RUNNER_TEMP/feature-test-server.log" 2>&1
+      - uses: ./features-ci-helpers/.github/actions/upload-feature-logs
+        if: failure()
+        with:
+          name: ${{ inputs.log-artifact-name || format('feature-test-logs-rs-{0}', job.check_run_id) }}
       - name: Show server logs
         if: always() && inputs.docker-image-artifact-name
         run: docker compose -f dockerfiles/docker-compose.yml logs

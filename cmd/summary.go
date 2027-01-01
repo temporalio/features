@@ -149,6 +149,16 @@ func shellArg(arg string) string {
 	return "'" + strings.ReplaceAll(arg, "'", "'\"'\"'") + "'"
 }
 
+func (r *Runner) sdkCheckout() (repo, ref string, ok bool) {
+	if r.crossLanguage || (r.config.Lang != "go" && r.config.Lang != "ts") ||
+		!strings.ContainsAny(r.config.Version, `/\`) {
+		return "", "", false
+	}
+	repo = os.Getenv("TEMPORAL_FEATURES_SDK_REPO")
+	ref = os.Getenv("TEMPORAL_FEATURES_SDK_REF")
+	return repo, ref, repo != "" && ref != ""
+}
+
 func (r *Runner) rerunCommand(feature string) string {
 	args := []string{"./temporal-features"}
 	if r.crossLanguage {
@@ -162,6 +172,9 @@ func (r *Runner) rerunCommand(feature string) string {
 	} else {
 		args = append(args, "run", "--lang", r.config.Lang)
 		if v := r.config.Version; v != "" {
+			if _, _, ok := r.sdkCheckout(); ok {
+				v = "/path/to/local-sdk-checkout"
+			}
 			args = append(args, "--version", v)
 		} else if r.config.DirName != "" {
 			args = append(args, "--prepared-dir", r.config.DirName)
@@ -194,7 +207,10 @@ func (r *Runner) formatSummary(w io.Writer, markdown bool, runErr error) {
 	if r.config.Lang == "" {
 		sdk = "unknown"
 	}
-	if r.crossLanguage {
+	repo, ref, checkout := r.sdkCheckout()
+	if checkout {
+		sdk = fmt.Sprintf("%s %s @ %s", r.config.Lang, repo, ref)
+	} else if r.crossLanguage {
 		sdk = "cross-language"
 		for _, lang := range slices.Sorted(maps.Keys(r.crossVersions)) {
 			sdk += " " + lang + "=" + r.crossVersions[lang]
@@ -266,6 +282,9 @@ func (r *Runner) formatSummary(w io.Writer, markdown bool, runErr error) {
 				}
 				fmt.Fprintf(w, "Rerun: %s", code(r.rerunCommand(feature)))
 				var notes []string
+				if checkout {
+					notes = append(notes, "replace /path/to/local-sdk-checkout with the path to your SDK checkout")
+				}
 				if variant {
 					notes = append(notes, "reruns all variants")
 				}

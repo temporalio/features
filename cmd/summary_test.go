@@ -52,6 +52,39 @@ func TestFeatureSummary(t *testing.T) {
 	}
 }
 
+func TestSDKCheckoutRerun(t *testing.T) {
+	for _, tc := range []struct {
+		name, lang, version, repo, ref, wantSDK, wantVersion string
+	}{
+		{"go checkout", "go", "/runner/sdk-go", "fork/sdk-go", "feature", "go fork/sdk-go @ feature", "/path/to/local-sdk-checkout"},
+		{"ts checkout", "ts", "/runner/sdk-ts", "fork/sdk-typescript", "feature", "ts fork/sdk-typescript @ feature", "/path/to/local-sdk-checkout"},
+		{"local checkout", "go", "/local/sdk-go", "", "", "go /local/sdk-go", "/local/sdk-go"},
+		{"incomplete metadata", "ts", "/local/sdk-ts", "fork/sdk-typescript", "", "ts /local/sdk-ts", "/local/sdk-ts"},
+		{"release", "go", "v1.53.0", "fork/sdk-go", "feature", "go v1.53.0", "v1.53.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TEMPORAL_FEATURES_SDK_REPO", tc.repo)
+			t.Setenv("TEMPORAL_FEATURES_SDK_REF", tc.ref)
+			r := NewRunner(RunConfig{PrepareConfig: PrepareConfig{Lang: tc.lang, Version: tc.version}})
+			r.outcomes = Summary{{Name: "activity/test", Outcome: featureFailed}}
+			for _, markdown := range []bool{false, true} {
+				var out strings.Builder
+				r.formatSummary(&out, markdown, nil)
+				for _, want := range []string{tc.wantSDK, "--version " + tc.wantVersion + " activity/test"} {
+					if !strings.Contains(out.String(), want) {
+						t.Errorf("markdown=%v: summary missing %q:\n%s", markdown, want, out.String())
+					}
+				}
+				if tc.version != tc.wantVersion {
+					if strings.Contains(out.String(), tc.version) || !strings.Contains(out.String(), "replace /path/to/local-sdk-checkout") {
+						t.Errorf("markdown=%v: expected checkout substitution instructions without runner path:\n%s", markdown, out.String())
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestRerunCommandExternalServer(t *testing.T) {
 	t.Setenv("TEMPORAL_FEATURES_SDK_VERSION", "")
 	r := NewRunner(RunConfig{

@@ -26,17 +26,17 @@ class FeatureWorkflow
     private bool $done = false;
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): string
     {
-        yield Workflow::await(fn(): bool => $this->done);
+        Workflow::await(fn(): bool => $this->done);
 
         return 'Hello, World!';
     }
 
     #[Workflow\UpdateMethod('do_activities')]
-    public function doActivities()
+    public function doActivities(): void
     {
-        yield Workflow::executeActivity(
+        Workflow::executeActivity(
             'blocks',
             options: ActivityOptions::new()->withStartToCloseTimeout(10)
         );

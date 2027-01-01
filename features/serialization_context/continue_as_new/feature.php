@@ -32,10 +32,10 @@ const FINAL_RESULT = 'done';
 class FeatureWorkflow
 {
     #[WorkflowMethod('SerializationContext_ContinueAsNew')]
-    public function run(SignedValue $remaining)
+    public function run(SignedValue $remaining): SignedValue
     {
         if ($remaining->value > 0) {
-            return yield Workflow::continueAsNew(
+            return Workflow::continueAsNew(
                 'SerializationContext_ContinueAsNew',
                 [new SignedValue($remaining->value - 1)],
             );

@@ -58,9 +58,9 @@ class FeatureActivity
 class FeatureWorkflow
 {
     #[WorkflowMethod('SerializationContext_AsyncActivityCompletion')]
-    public function run()
+    public function run(): SignedValue
     {
-        return yield Workflow::executeActivity(
+        return Workflow::executeActivity(
             'SerializationContext_AsyncActivityCompletion.run',
             [],
             ActivityOptions::new()

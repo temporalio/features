@@ -32,7 +32,7 @@ const CODEC_ENCODING = 'binary/plain';
 class FeatureWorkflow
 {
     #[WorkflowMethod('Workflow')]
-    public function run(Bytes $data)
+    public function run(Bytes $data): Bytes
     {
         return $data;
     }

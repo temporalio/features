@@ -10,7 +10,6 @@ use Temporal\Activity\ActivityInterface;
 use Temporal\Activity\ActivityMethod;
 use Temporal\Activity\ActivityOptions;
 use Temporal\Client\WorkflowStubInterface;
-use Temporal\Promise;
 use Temporal\Workflow;
 use Temporal\Workflow\WorkflowInterface;
 use Temporal\Workflow\WorkflowMethod;
@@ -25,25 +24,24 @@ class FeatureWorkflow
     private int $total = 0;
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): int
     {
-        yield Workflow::await(fn(): bool => $this->total > 0);
+        Workflow::await(fn(): bool => $this->total > 0);
         return $this->total;
     }
 
     #[Workflow\UpdateMethod('my_update')]
-    public function myUpdate()
+    public function myUpdate(): int
     {
         $promises = [];
         for ($i = 0; $i < ACTIVITY_COUNT; ++$i) {
-            $promises[] = Workflow::executeActivity(
+            $promises[] = Workflow::async(static fn() => Workflow::executeActivity(
                 'result',
                 options: ActivityOptions::new()->withStartToCloseTimeout(10)
-            );
+            ));
         }
 
-        return yield Promise::all($promises)
-            ->then(fn(array $results) => $this->total = \array_sum($results));
+        return $this->total = \array_sum(Workflow::all($promises));
     }
 }
 

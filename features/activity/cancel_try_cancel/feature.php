@@ -6,7 +6,6 @@ namespace Harness\Feature\Activity\CancelTryCancel;
 
 use Harness\Attribute\Check;
 use Harness\Attribute\Stub;
-use React\Promise\PromiseInterface;
 use Temporal\Activity;
 use Temporal\Activity\ActivityInterface;
 use Temporal\Activity\ActivityMethod;
@@ -27,7 +26,7 @@ class FeatureWorkflow
     private string $result = '';
 
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): string
     {
         # Start workflow
         $activity = Workflow::newActivityStub(
@@ -43,23 +42,23 @@ class FeatureWorkflow
         $scope = Workflow::async(static fn () => $activity->cancellableActivity());
 
         # Sleep for short time (force task turnover)
-        yield Workflow::timer(2);
+        Workflow::timer(2);
 
         try {
             $scope->cancel();
-            yield $scope;
+            $scope->await();
         } catch (CanceledFailure) {
             # Expected
         }
 
         # Wait for activity result
-        yield Workflow::awaitWithTimeout('5 seconds', fn() => $this->result !== '');
+        Workflow::awaitWithTimeout('5 seconds', fn() => $this->result !== '');
 
         return $this->result;
     }
 
     #[Workflow\SignalMethod('activity_result')]
-    public function activityResult(string $result)
+    public function activityResult(string $result): void
     {
         $this->result = $result;
     }
@@ -72,11 +71,8 @@ class FeatureActivity
         private readonly WorkflowClientInterface $client,
     ) {}
 
-    /**
-     * @return PromiseInterface<null>
-     */
     #[ActivityMethod('cancellable_activity')]
-    public function cancellableActivity()
+    public function cancellableActivity(): void
     {
         # Heartbeat every second for a minute
         $result = 'timeout';

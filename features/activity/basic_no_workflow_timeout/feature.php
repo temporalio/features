@@ -19,14 +19,14 @@ use Webmozart\Assert\Assert;
 class FeatureWorkflow
 {
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): string
     {
-        yield Workflow::newActivityStub(
+        Workflow::newActivityStub(
             FeatureActivity::class,
             ActivityOptions::new()->withScheduleToCloseTimeout('1 minute'),
         )->echo();
 
-        return yield Workflow::newActivityStub(
+        return Workflow::newActivityStub(
             FeatureActivity::class,
             ActivityOptions::new()->withStartToCloseTimeout('1 minute'),
         )->echo();

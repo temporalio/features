@@ -30,7 +30,7 @@ const EXPECTED_RESULT = new DTO(spec: true);
 class FeatureWorkflow
 {
     #[WorkflowMethod('Workflow')]
-    public function run(mixed $data)
+    public function run(mixed $data): DTO
     {
         return $data;
     }

@@ -6,7 +6,6 @@ namespace Harness\Feature\ChildWorkflow\Signal;
 
 use Harness\Attribute\Check;
 use Harness\Attribute\Stub;
-use React\Promise\PromiseInterface;
 use Temporal\Client\WorkflowStubInterface;
 use Temporal\Workflow;
 use Temporal\Workflow\SignalMethod;
@@ -21,16 +20,16 @@ use Webmozart\Assert\Assert;
 class MainWorkflow
 {
     #[WorkflowMethod('MainWorkflow')]
-    public function run()
+    public function run(): string
     {
         $workflow = Workflow::newChildWorkflowStub(
             ChildWorkflow::class,
             // TODO: remove after https://github.com/temporalio/sdk-php/issues/451 is fixed
             Workflow\ChildWorkflowOptions::new()->withTaskQueue(Workflow::getInfo()->taskQueue),
         );
-        $handle = $workflow->run();
-        yield $workflow->signal('unblock');
-        return yield $handle;
+        $handle = Workflow::async(fn() => $workflow->run());
+        $workflow->signal('unblock');
+        return $handle->await();
     }
 }
 
@@ -43,15 +42,12 @@ class ChildWorkflow
     private ?string $message = null;
 
     #[WorkflowMethod('ChildWorkflow')]
-    public function run()
+    public function run(): string
     {
-        yield Workflow::await(fn(): bool => $this->message !== null);
+        Workflow::await(fn(): bool => $this->message !== null);
         return $this->message;
     }
 
-    /**
-     * @return PromiseInterface<null>
-     */
     #[SignalMethod('signal')]
     public function signal(string $message): void
     {

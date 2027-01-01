@@ -6,7 +6,6 @@ namespace Harness\Feature\DataConverter\Empty;
 
 use Harness\Attribute\Check;
 use Harness\Attribute\Stub;
-use React\Promise\PromiseInterface;
 use Temporal\Activity\ActivityInterface;
 use Temporal\Activity\ActivityMethod;
 use Temporal\Activity\ActivityOptions;
@@ -25,9 +24,9 @@ use Webmozart\Assert\Assert;
 class FeatureWorkflow
 {
     #[WorkflowMethod('Workflow')]
-    public function run()
+    public function run(): void
     {
-        yield Workflow::newActivityStub(
+        Workflow::newActivityStub(
             EmptyActivity::class,
             ActivityOptions::new()->withStartToCloseTimeout(10),
         )->nullActivity(null);
@@ -37,9 +36,6 @@ class FeatureWorkflow
 #[ActivityInterface]
 class EmptyActivity
 {
-    /**
-     * @return PromiseInterface<void>
-     */
     #[ActivityMethod('null_activity')]
     public function nullActivity(?string $input): void
     {

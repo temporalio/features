@@ -49,6 +49,8 @@ RUN CGO_ENABLED=0 ./temporal-features prepare --lang py --dir prepared --version
 FROM python:3.11-slim-bookworm
 
 COPY --from=build /app/temporal-features /app/temporal-features
+COPY LICENSE THIRD_PARTY_NOTICES.md /app/
+COPY LICENSES/ /app/LICENSES/
 COPY --from=build /app/dockerfiles/dynamicconfig /app/dockerfiles/dynamicconfig
 COPY --from=build /app/features /app/features
 COPY --from=build /app/prepared /app/prepared

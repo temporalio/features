@@ -45,6 +45,8 @@ RUN CGO_ENABLED=0 ./temporal-features prepare --lang ts --dir prepared --version
 FROM node:22-bookworm
 
 COPY --from=build /app/temporal-features /app/temporal-features
+COPY LICENSE THIRD_PARTY_NOTICES.md /app/
+COPY LICENSES/ /app/LICENSES/
 COPY --from=build /app/dockerfiles/dynamicconfig /app/dockerfiles/dynamicconfig
 COPY --from=build /app/features /app/features
 COPY --from=build /app/prepared /app/prepared

@@ -45,6 +45,8 @@ RUN pecl install -f protobuf-5.36.2
 
 COPY --from=build /app/dockerfiles/dynamicconfig /app/dockerfiles/dynamicconfig
 COPY --from=build /app/temporal-features /app/temporal-features
+COPY LICENSE THIRD_PARTY_NOTICES.md /app/
+COPY LICENSES/ /app/LICENSES/
 COPY --from=build /app/features /app/features
 COPY --from=build /app/prepared /app/prepared
 COPY --from=build /app/harness/php /app/harness/php

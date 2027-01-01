@@ -1,3 +1,7 @@
+// Portions of this file are adapted from TestTransportProxy in Go's net/http package.
+// Copyright 2011 The Go Authors. All rights reserved.
+// Those portions are licensed under the BSD 3-Clause license in LICENSES/BSD-3-Clause.txt.
+
 package harness
 
 import (
@@ -54,7 +58,6 @@ func StartHTTPConnectProxyServer(options HTTPConnectProxyServerOptions) (*HTTPCo
 func (h *HTTPConnectProxyServer) Close() error { return h.server.Close() }
 
 func (h *HTTPConnectProxyServer) handler(w http.ResponseWriter, r *http.Request) {
-	// Much of this taken from TestTransportProxy in Go source
 	if r.Method != "CONNECT" {
 		http.Error(w, "CONNECT only", http.StatusMethodNotAllowed)
 		return

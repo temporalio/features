@@ -1,3 +1,27 @@
+/*
+ *  Copyright (c) 2020 Temporal Technologies, Inc. All Rights Reserved
+ *
+ *  Copyright 2012-2016 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ *
+ *  Modifications copyright (C) 2017 Uber Technologies, Inc.
+ *
+ *  Adapted from CryptCodec.java in temporalio/samples-java.
+ *  This version uses Base64 encoding in place of encryption.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License"). You may not
+ *  use this file except in compliance with the License. A copy of the License is
+ *  located at
+ *
+ *  http://aws.amazon.com/apache2.0
+ *
+ *  or in the "license" file accompanying this file. This file is distributed on
+ *  an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either
+ *  express or implied. See the License for the specific language governing
+ *  permissions and limitations under the License.
+ *
+ *  A copy of the License is also at LICENSES/Apache-2.0.txt.
+ */
+
 package data_converter.codec;
 
 import com.google.protobuf.ByteString;
@@ -10,7 +34,6 @@ import java.util.Base64;
 import java.util.List;
 import java.util.stream.Collectors;
 
-// Adapted from samples-java, encryptedpayloads/CryptCodec.java
 public class Base64Codec implements PayloadCodec {
 
   public static final ByteString METADATA_ENCODING =

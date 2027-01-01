@@ -59,7 +59,10 @@ func (z *zapLogger) Error(msg string, keyvals ...interface{}) {
 // NewCLILogger is a Zap-based logger for CLIs.
 func NewCLILogger() sdklog.Logger { return NewZapLogger(buildCLIZapLogger().Sugar()) }
 
-// Taken from server CLI logger
+// Taken from the server CLI logger in temporalio/temporal (common/log/zap_logger.go).
+// Copyright (c) 2020 Temporal Technologies Inc.  All rights reserved.
+// Copyright (c) 2020 Uber Technologies, Inc.
+// Licensed under the MIT license in LICENSE.
 func buildCLIZapLogger() *zap.Logger {
 	encodeConfig := zapcore.EncoderConfig{
 		TimeKey:        "ts",

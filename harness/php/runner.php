@@ -101,35 +101,74 @@ $container->bind(
     fn (#[Proxy] ContainerInterface $c): StorageInterface => $c->get(Factory::class)->select('harness'),
 );
 
-// Run checks
-$errors = 0;
-foreach ($runtime->checks() as $feature => $definition) {
-    try {
-        $container->runScope(
-            new Scope(name: 'feature',bindings: [
-                Feature::class => $feature,
-            ]),
-            static function (Container $container) use ($definition) {
-                // todo modify services based on feature requirements
-                [$class, $method] = $definition;
-                $container->bindSingleton($class, $class);
-                echo "Running check \e[1;36m{$class}::{$method}\e[0m ";
-                $container->invoke($definition);
-                echo "\e[1;32mSUCCESS\e[0m\n";
-            },
-        );
-    } catch (SkipTest $e) {
-        echo "\e[1;33mSKIPPED\e[0m\n";
-        echo "\e[35m{$e->reason}\e[0m\n";
-    } catch (\Throwable $e) {
-        echo "\e[1;31mFAILED\e[0m\n";
+$summary = null;
+if ($runtime->command->summaryUri !== null) {
+    $uri = \parse_url($runtime->command->summaryUri);
+    if (!\is_array($uri) || ($uri['scheme'] ?? null) !== 'tcp' ||
+        empty($uri['host']) || empty($uri['port'])) {
+        throw new \InvalidArgumentException('Summary URI must be tcp://host:port');
+    }
+    $summary = \stream_socket_client("tcp://{$uri['host']}:{$uri['port']}", timeout: 10);
+    if ($summary === false) {
+        throw new \RuntimeException('Unable to connect to summary server');
+    }
+}
 
-        \trap($e);
-        ++$errors;
-        Support::echoException($e);
-        echo "\n";
-    } finally {
-        $runner->start();
+$errors = 0;
+try {
+    foreach ($runtime->featuresWithChecks() as $feature) {
+        $failures = [];
+        $skips = [];
+        foreach ($feature->checks as $definition) {
+            try {
+                $container->runScope(
+                    new Scope(name: 'feature',bindings: [
+                        Feature::class => $feature,
+                    ]),
+                    static function (Container $container) use ($definition) {
+                        // todo modify services based on feature requirements
+                        [$class, $method] = $definition;
+                        $container->bindSingleton($class, $class);
+                        echo "Running check \e[1;36m{$class}::{$method}\e[0m ";
+                        $container->invoke($definition);
+                        echo "\e[1;32mSUCCESS\e[0m\n";
+                    },
+                );
+            } catch (SkipTest $e) {
+                $skips[] = $e->reason;
+                echo "\e[1;33mSKIPPED\e[0m\n";
+                echo "\e[35m{$e->reason}\e[0m\n";
+            } catch (\Throwable $e) {
+                $failures[] = $e->getMessage();
+                echo "\e[1;31mFAILED\e[0m\n";
+
+                \trap($e);
+                ++$errors;
+                Support::echoException($e);
+                echo "\n";
+            } finally {
+                $runner->start();
+            }
+        }
+        if ($summary !== null) {
+            $line = \json_encode([
+                'name' => $feature->dir,
+                'outcome' => $failures !== [] ? 'FAILED' : ($skips !== [] ? 'SKIPPED' : 'PASSED'),
+                'message' => \implode("\n", $failures !== [] ? $failures : $skips),
+            ], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
+            while ($line !== '') {
+                $written = \fwrite($summary, $line);
+                if ($written === false || $written === 0) {
+                    throw new \RuntimeException('Unable to write summary entry');
+                }
+                $line = \substr($line, $written);
+            }
+            \fflush($summary);
+        }
+    }
+} finally {
+    if ($summary !== null) {
+        \fclose($summary);
     }
 }
 
